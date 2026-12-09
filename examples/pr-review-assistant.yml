@@ -1,0 +1,41 @@
+name: PR review assistant
+on:
+  workflow_dispatch:
+    inputs:
+      pr:
+        description: Pull request number
+        required: true
+        type: string
+      mode:
+        description: Preview in logs or publish reviews and comments
+        required: true
+        type: choice
+        options: [preview, publish]
+        default: preview
+      quiet:
+        description: Wait for five quiet minutes before this manual review
+        required: false
+        type: boolean
+        default: false
+  pull_request_target:
+    types: [opened, reopened, ready_for_review, synchronize, review_requested]
+  issue_comment:
+    types: [created, edited]
+  workflow_run:
+    workflows: [PR review conversation]
+    types: [completed]
+permissions: {}
+jobs:
+  intake:
+    permissions:
+      actions: read
+      contents: write
+      pull-requests: write
+      issues: read
+    uses: HermannBjorgvin/pr-intake/.github/workflows/intake.yml@RELEASE_SHA
+    with:
+      auto_review: ${{ vars.PR_INTAKE_ENABLED == 'true' }}
+      pilot_prs: ${{ vars.PR_INTAKE_PILOT_PRS }}
+      maintainer: ${{ vars.PR_INTAKE_MAINTAINER }}
+    secrets:
+      claude_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}

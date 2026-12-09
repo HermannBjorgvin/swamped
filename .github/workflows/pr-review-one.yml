@@ -1,0 +1,93 @@
+name: Review one pull request
+on:
+  workflow_call:
+    inputs:
+      excluded_prs: { type: string, default: '' }
+      maintainer: { type: string, default: '' }
+      ci_rules: { type: string, default: '{}' }
+      legacy_claude_threads: { type: boolean, default: false }
+      pr: { required: true, type: number }
+      trigger: { required: true, type: string }
+      publish: { required: true, type: boolean }
+    secrets:
+      claude_token: { required: true }
+# The quiet gate coalesces automatic events. Preserve explicit manual requests
+# waiting behind a running review; metadata checkpoints make duplicate events cheap.
+concurrency:
+  group: pr-review-assistant-${{ inputs.pr }}
+  queue: max
+env:
+  EXCLUDED_PRS: ${{ inputs.excluded_prs }}
+  PR_MAINTAINER: ${{ inputs.maintainer }}
+  CI_RULES: ${{ inputs.ci_rules }}
+  LEGACY_CLAUDE_THREADS: ${{ inputs.legacy_claude_threads }}
+  REVIEW_TRIGGER: ${{ inputs.trigger }}
+  PR_NUMBER: ${{ inputs.pr }}
+jobs:
+  analyze:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      pull-requests: read
+      issues: read
+      actions: read
+    outputs:
+      active: ${{ steps.assess.outputs.active }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          persist-credentials: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /CLAUDE.md
+            /AGENTS.md
+            /.github/pull_request_template.md
+      - id: assess
+        uses: $/
+        with:
+          pr: ${{ inputs.pr }}
+          trigger: ${{ inputs.trigger }}
+          claude_token: ${{ secrets.claude_token }}
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: steps.assess.outputs.active == 'true'
+        with:
+          # A failed-jobs rerun must reuse the successful analyze job's artifact.
+          name: review-handoff-${{ inputs.pr }}
+          overwrite: true
+          path: .pr-intake/.review/handoff.json
+          include-hidden-files: true
+          if-no-files-found: error
+          retention-days: 1
+      - name: Preserve failure diagnostic
+        if: failure()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: review-failure-${{ inputs.pr }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/review-failure/failure.json
+          if-no-files-found: ignore
+          retention-days: 1
+  finish:
+    needs: analyze
+    if: needs.analyze.outputs.active == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      # GitHub requires content-write permission for resolveReviewThread.
+      # This job runs trusted publication code only, without a model.
+      contents: write
+      actions: read
+      issues: read
+      pull-requests: write
+    steps:
+      - uses: $/setup
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: review-handoff-${{ inputs.pr }}
+          path: .pr-intake/.review
+      - working-directory: .pr-intake
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REVIEW_STAGE: ${{ inputs.publish && 'publish' || 'report' }}
+        run: node run.ts "$PR_NUMBER"

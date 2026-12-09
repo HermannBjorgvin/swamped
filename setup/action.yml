@@ -1,0 +1,19 @@
+name: Prepare PR Intake runtime
+description: Install the release's locked runtime in a fresh workspace directory.
+runs:
+  using: composite
+  steps:
+    - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+      with:
+        node-version: '24'
+    - shell: bash
+      env:
+        ENGINE: ${{ github.action_path }}/../engine
+      run: |
+        mkdir "$GITHUB_WORKSPACE/.pr-intake"
+        for file in "$ENGINE"/*.ts; do
+          [[ "$file" == *.test.ts ]] || cp "$file" "$GITHUB_WORKSPACE/.pr-intake/"
+        done
+        cp "$ENGINE"/*-prompt.md "$ENGINE"/package*.json "$GITHUB_WORKSPACE/.pr-intake/"
+        cd "$GITHUB_WORKSPACE/.pr-intake"
+        npm ci --ignore-scripts --omit=dev --no-audit

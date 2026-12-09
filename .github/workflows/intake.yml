@@ -1,0 +1,106 @@
+name: PR Intake
+on:
+  workflow_call:
+    inputs:
+      auto_review: { type: boolean, default: false }
+      pilot_prs: { type: string, default: '' }
+      excluded_prs: { type: string, default: '' }
+      maintainer: { type: string, default: '' }
+      ci_rules: { type: string, default: '{}' }
+      legacy_claude_threads: { type: boolean, default: false }
+    secrets:
+      claude_token: { required: true }
+permissions: {}
+env:
+  EXCLUDED_PRS: ${{ inputs.excluded_prs }}
+  PR_MAINTAINER: ${{ inputs.maintainer }}
+  CI_RULES: ${{ inputs.ci_rules }}
+  LEGACY_CLAUDE_THREADS: ${{ inputs.legacy_claude_threads }}
+jobs:
+  select:
+    if: >-
+      (github.event_name == 'workflow_dispatch' || inputs.auto_review || inputs.pilot_prs != '') &&
+      (github.event_name != 'workflow_dispatch' || github.ref_name == github.event.repository.default_branch) &&
+      (github.event_name != 'issue_comment' || (github.event.issue.pull_request && github.event.comment.user.type != 'Bot'))
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: read
+      actions: read
+    outputs:
+      pr: ${{ steps.select.outputs.pr }}
+      trigger: ${{ steps.select.outputs.trigger }}
+      publish: ${{ steps.select.outputs.publish }}
+      wait: ${{ steps.select.outputs.wait }}
+    steps:
+      - uses: $/setup
+      - id: select
+        working-directory: .pr-intake
+        env:
+          AUTO_REVIEW: ${{ inputs.auto_review && 'true' || 'false' }}
+          PILOT_PRS: ${{ inputs.pilot_prs }}
+          GH_TOKEN: ${{ github.token }}
+        run: node select.ts
+      - name: Verify quiet-period configuration
+        if: steps.select.outputs.pr != '' && steps.select.outputs.wait == 'true'
+        working-directory: .pr-intake
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node check-wait.ts
+  quiet:
+    needs: select
+    if: needs.select.outputs.pr != '' && needs.select.outputs.wait == 'true'
+    runs-on: ubuntu-latest
+    permissions: {}
+    environment:
+      name: pr-review-quiet
+      deployment: false
+    concurrency:
+      group: pr-review-wait-${{ needs.select.outputs.pr }}
+      cancel-in-progress: true
+    steps:
+      - run: echo 'Quiet period complete'
+  review:
+    needs: [select, quiet]
+    if: >-
+      always() && !cancelled() && needs.select.result == 'success' && needs.select.outputs.pr != '' &&
+      (needs.quiet.result == 'success' || (needs.select.outputs.wait == 'false' && needs.quiet.result == 'skipped'))
+    permissions:
+      # Ceiling for the called publisher; analyze explicitly remains read-only.
+      contents: write
+      pull-requests: write
+      issues: read
+      actions: read
+    uses: ./.github/workflows/pr-review-one.yml
+    with:
+      excluded_prs: ${{ inputs.excluded_prs }}
+      maintainer: ${{ inputs.maintainer }}
+      ci_rules: ${{ inputs.ci_rules }}
+      legacy_claude_threads: ${{ inputs.legacy_claude_threads }}
+      pr: ${{ fromJSON(needs.select.outputs.pr) }}
+      trigger: ${{ needs.select.outputs.trigger }}
+      publish: ${{ fromJSON(needs.select.outputs.publish) }}
+    secrets:
+      claude_token: ${{ secrets.claude_token }}
+
+  notify:
+    needs: [select, quiet, review]
+    if: failure() && needs.select.outputs.pr != '' && needs.select.outputs.publish == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: write
+      actions: read
+    steps:
+      - uses: $/setup
+      - name: Read failure diagnostic if available
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        continue-on-error: true
+        with:
+          name: review-failure-${{ needs.select.outputs.pr }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/review-failure
+      - working-directory: .pr-intake
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ needs.select.outputs.pr }}
+        run: node notify-run.ts

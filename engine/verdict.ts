@@ -1,0 +1,36 @@
+import { z } from "zod"
+
+export const assessment = z.object({
+  complete: z.boolean(),
+  summary: z.string().min(1).max(1500),
+  findings: z.array(
+    z.object({
+      thread: z.string().max(100),
+      status: z.enum(["fixed", "justified", "blocking", "needs_evidence", "verified", "highlight", "preference", "nit"]),
+      detail: z.string().min(1).max(800),
+      path: z.string().max(300),
+      line: z.number().int().nonnegative(),
+    }),
+  ),
+})
+// Claude Code validates --json-schema with a draft-07 validator.
+export const reviewOutputSchema = z.toJSONSchema(assessment, { target: "draft-7" })
+
+export type Assessment = z.infer<typeof assessment>
+export interface Input {
+  active: boolean
+  sha: string
+  ci: "passed" | "pending" | "failed" | "awaiting maintainer approval" | "inapplicable"
+  gaps: string[]
+  threads: string[]
+}
+export function verdict(input: Input, review: Assessment | null) {
+  if (!input.active) return "Inactive"
+  if (input.gaps.length) return "Review incomplete"
+  if (!review) return "Review needed"
+  if (!review.complete || input.threads.some(id => !review.findings.some(f => f.thread === id))) return "Review incomplete"
+  if (review.findings.some(f => f.status === "blocking")) return "Changes requested"
+  if (review.findings.some(f => f.status === "needs_evidence")) return "Contributor follow-up"
+  if (review.findings.some(f => f.status === "preference")) return "Maintainer decision needed"
+  return "Recommend merge"
+}
