@@ -8,7 +8,7 @@ import { api } from "./github.ts"
 test("selects exactly one eligible PR from manual, PR, comment and relay events", async (t) => {
   const directory = await mkdtemp(join(tmpdir(), "review-select-"))
   t.after(() => rm(directory, { recursive: true, force: true }))
-  const keys = ["GITHUB_EVENT_PATH", "GITHUB_OUTPUT", "GITHUB_EVENT_NAME", "AUTO_REVIEW_ALL_PRS", "AUTO_REVIEW_PRS", "EXCLUDED_PRS"] as const
+  const keys = ["GITHUB_EVENT_PATH", "GITHUB_OUTPUT", "GITHUB_EVENT_NAME", "AUTO_REVIEW_ALL_PRS", "AUTO_REVIEW_PRS", "EXCLUDED_PRS", "EXCLUDE_PRS_OPENED_BEFORE"] as const
   const prior = Object.fromEntries(keys.map(key => [key, process.env[key]]))
   t.after(() => {
     for (const key of keys) {
@@ -21,6 +21,20 @@ test("selects exactly one eligible PR from manual, PR, comment and relay events"
   process.env.AUTO_REVIEW_ALL_PRS = "false"
   process.env.AUTO_REVIEW_PRS = "307"
   process.env.EXCLUDED_PRS = "136,191,242"
+  delete process.env.EXCLUDE_PRS_OPENED_BEFORE
+  const owner = { login: "Review-Owner", __typename: "User" }
+  const external = { login: "author", __typename: "User" }
+  const optIn = { author: owner, body: "Please review this PR.", editor: null, lastEditedAt: null }
+  let followed = false
+  let historyReads = 0
+  t.mock.method(api, "graphql", async (_query: string, args: {number: number; after: string | null}) => {
+    historyReads++
+    const next = args.number === 278 && !args.after
+    const nodes = next ? [{ ...optIn, author: external }, { ...optIn, editor: external },
+      { ...optIn, author: { ...owner, __typename: "Bot" } }, { ...optIn, body: "> Please review this PR." }]
+      : followed && args.number === 278 ? [optIn] : []
+    return { repository: { pullRequest: { comments: { nodes, pageInfo: { hasNextPage: next, endCursor: next ? "next" : null } } } } }
+  })
   let lookups = 0
   let matching = [{ number: 307, head: { sha: "head" } }]
   t.mock.method(api, "paginate", async (_route: unknown, args: { state: string; head: string }) => {
@@ -82,6 +96,50 @@ test("selects exactly one eligible PR from manual, PR, comment and relay events"
   assert.equal((await request("Please review", { ...maintainer, type: "Bot" })).pr, "")
   assert.equal((await request("Please review", maintainer, maintainer, 136)).pr, "")
   assert.equal((await pr(278, "synchronize")).pr, "")
+  followed = true
+  assert.equal((await request("I fixed the concern", contributor)).pr, "278")
+  assert.equal((await request("I fixed the concern", contributor)).trigger, "comment")
+  assert.equal((await pr(278, "synchronize")).trigger, "sync")
+  assert.equal((await pr(278, "synchronize")).pr, "278")
+  assert.equal((await pr(279, "synchronize")).pr, "")
+  const followedRun = { name: "Desktop", pull_requests: [{ number: 278 }] }
+  assert.equal((await select("workflow_run", { workflow_run: followedRun })).pr, "278")
+  const followedRelay = { ...followedRun, name: "PR review conversation", display_title: "PR 278 pull_request_review_comment 123",
+    path: ".github/workflows/pr-review-signal.yml", event: "pull_request_review_comment", conclusion: "success" }
+  assert.equal((await select("workflow_run", { workflow_run: followedRelay })).pr, "278")
+  assert.equal((await select("workflow_run", { workflow_run: followedRelay })).trigger, "comment")
+
+  let opening = "2024-02-28T23:59:59Z"
+  let openingReads = 0
+  t.mock.method(api.rest.pulls, "get", async () => {
+    openingReads++
+    return { data: { created_at: opening } }
+  })
+  const opened = () => select("pull_request_target", { action: "reopened", pull_request: { number: 278, created_at: opening } })
+  const askOn = () => select("issue_comment", { sender: maintainer, issue: { number: 278, created_at: opening, pull_request: {} },
+    comment: { id: 1, body: "Please review", user: maintainer } })
+  const reads = historyReads
+  process.env.EXCLUDE_PRS_OPENED_BEFORE = "2024-02-29"
+  assert.equal((await opened()).pr, "")
+  assert.equal((await askOn()).pr, "")
+  assert.equal(openingReads, 0)
+  assert.equal((await manual({ pr: "278" })).pr, "")
+  assert.equal((await manual({ pr: "278", mode: "publish" })).pr, "")
+  assert.equal((await select("workflow_run", { workflow_run: followedRelay })).pr, "")
+  assert.equal(historyReads, reads)
+  opening = "2024-02-29T00:00:00Z"
+  assert.equal((await opened()).pr, "278")
+  assert.equal((await manual({ pr: "278" })).pr, "278")
+  process.env.EXCLUDE_PRS_OPENED_BEFORE = "2099-01-01"
+  assert.equal((await opened()).pr, "")
+  process.env.EXCLUDE_PRS_OPENED_BEFORE = "2000-01-01"
+  assert.equal((await opened()).pr, "278")
+  for (const invalid of ["2023-02-29", "2027-13-01", "tomorrow", "2026-12-09T00:00Z"]) {
+    process.env.EXCLUDE_PRS_OPENED_BEFORE = invalid
+    await assert.rejects(opened(), /valid YYYY-MM-DD/)
+  }
+  delete process.env.EXCLUDE_PRS_OPENED_BEFORE
+  followed = false
   process.env.AUTO_REVIEW_PRS = "307"
   process.env.AUTO_REVIEW_ALL_PRS = "true"
   assert.equal((await pr(278)).pr, "278")

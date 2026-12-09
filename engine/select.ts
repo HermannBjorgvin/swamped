@@ -1,6 +1,6 @@
 import { appendFile, readFile } from "node:fs/promises"
-import { api, maintainer, target } from "./github.ts"
-import { asksForReview, excluded, prInList, type Trigger } from "./policy.ts"
+import { api, hasReviewRequest, maintainer, target } from "./github.ts"
+import { asksForReview, excluded, openingCutoff, prInList, type Trigger } from "./policy.ts"
 
 const e = JSON.parse(await readFile(process.env.GITHUB_EVENT_PATH!, "utf8"))
 let numbers: number[] = []
@@ -75,13 +75,22 @@ if (!numbers.every((n) => Number.isSafeInteger(n) && n > 0) || !/^\d+$/.test(com
 numbers = [...new Set(numbers)]
 if (numbers.length > 1) throw Error("Workflow run matches multiple PRs; dispatch a review for one PR explicitly")
 numbers = numbers.filter(n => !excluded(n))
+const cutoff = openingCutoff(process.env.EXCLUDE_PRS_OPENED_BEFORE || "")
+if (numbers.length && cutoff !== undefined) {
+  const createdAt = (event === "pull_request_target" ? e.pull_request.created_at :
+    event === "issue_comment" ? e.issue.created_at : undefined) ??
+    (await api.rest.pulls.get({ ...target, pull_number: numbers[0] })).data.created_at
+  const opened = Date.parse(createdAt)
+  if (!Number.isFinite(opened)) throw Error("Missing PR opening timestamp")
+  if (opened < cutoff) numbers = []
+}
 if (numbers.length && event !== "workflow_dispatch" && process.env.AUTO_REVIEW_ALL_PRS !== "true" &&
     !prInList(numbers[0], process.env.AUTO_REVIEW_PRS || "")) {
   const owner = maintainer.toLowerCase()
   if (event === "issue_comment" && e.sender?.type === "User" && e.sender.login.toLowerCase() === owner &&
       e.comment.user.type === "User" && e.comment.user.login.toLowerCase() === owner && asksForReview(e.comment.body)) {
     trigger = "review"
-  } else {
+  } else if (!await hasReviewRequest(numbers[0])) {
     numbers = []
   }
 }

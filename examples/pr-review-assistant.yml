@@ -38,6 +38,7 @@ jobs:
     with:
       auto_review_all_prs: ${{ vars.SWAMPED_AUTO_REVIEW_ALL_PRS == 'true' }}
       auto_review_prs: ${{ vars.SWAMPED_AUTO_REVIEW_PRS }}
+      exclude_prs_opened_before: ${{ vars.SWAMPED_EXCLUDE_PRS_OPENED_BEFORE }}
       maintainer: ${{ vars.SWAMPED_MAINTAINER }}
     secrets:
       claude_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}

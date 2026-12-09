@@ -1,5 +1,6 @@
 import { isIntakeComment, readIntake } from "./intake.ts"
 import { courtesy, summaryItems } from "./history.ts"
+import { asksForReview } from "./policy.ts"
 import { Octokit } from "@octokit/rest"
 import { createHash } from "node:crypto"
 import { type Input } from "./verdict.ts"
@@ -60,10 +61,8 @@ async function reviewThreads(number: number) {
 }
 
 type Actor = { __typename: string; login: string }
-type Version = {
-  id: string; body: string; author: Actor | null; editor: Actor | null
-  lastEditedAt: string | null; createdAt: string
-}
+type AuthoredBody = { body: string; author: Actor | null; editor: Actor | null; lastEditedAt: string | null }
+type Version = AuthoredBody & { id: string; createdAt: string }
 
 // Read the body and its provenance together. REST's user identifies the creator even after an edit.
 async function commentVersions(ids: (string | undefined)[]) {
@@ -81,11 +80,34 @@ async function commentVersions(ids: (string | undefined)[]) {
   return versions
 }
 
-function authoredVersion(version: Version | undefined, body: string | null | undefined, login: string, type: string) {
-  if (!version || version.body !== body || version.author?.__typename !== type ||
+function authoredBy(version: AuthoredBody, login: string, type: string) {
+  if (version.author?.__typename !== type ||
       version.author.login.toLowerCase().replace(/\[bot\]$/, "") !== login.toLowerCase()) return false
   if (!version.editor) return version.lastEditedAt === null
   return version.editor.__typename === type && version.editor.login.toLowerCase().replace(/\[bot\]$/, "") === login.toLowerCase()
+}
+
+function authoredVersion(version: Version | undefined, body: string | null | undefined, login: string, type: string) {
+  return !!version && version.body === body && authoredBy(version, login, type)
+}
+
+// The maintainer's request is the opt-in record, including requests made before installation.
+export async function hasReviewRequest(number: number) {
+  let after: string | null = null
+  do {
+    const result = await api.graphql<{ repository: { pullRequest: { comments: Page<AuthoredBody> } } }>(
+      `query ReviewRequests($owner:String!, $repo:String!, $number:Int!, $after:String) {
+        repository(owner:$owner,name:$repo) { pullRequest(number:$number) {
+          comments(first:100,after:$after) { ${page} nodes {
+            body lastEditedAt author { __typename login } editor { __typename login }
+          } }
+        } }
+      }`, { ...target, number, after })
+    const comments: Page<AuthoredBody> = result.repository.pullRequest.comments
+    if (comments.nodes.some(c => authoredBy(c, maintainer, "User") && asksForReview(c.body))) return true
+    after = comments.pageInfo.hasNextPage ? comments.pageInfo.endCursor : null
+  } while (after)
+  return false
 }
 
 export async function snapshot(number: number, cached?: { files: SourceFile[]; mergeBase: string }) {

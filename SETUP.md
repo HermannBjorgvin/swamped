@@ -6,13 +6,15 @@
 4. On the default branch, open **Actions → PR review assistant → Run workflow**. Pick a PR number and **preview**. Inspect the job logs. Choose **publish** on a test PR to check the resulting comments.
 5. Choose how to start intake:
 
-   - **On demand (default).** The configured maintainer can post a standalone PR conversation comment such as “Please review this PR” or “Could you review this again?” Each request runs intake once, including any outstanding feature or split question. After someone answers, ask again to pick up their reply.
+   - **On demand (default).** Post “Please review this PR” as a standalone maintainer comment. Swamped runs intake and follows replies, pushes, and configured CI events on that PR. The request comment is the opt-in record. To stop following a PR in this mode, delete or edit away its review requests. A manual Actions preview or publish alone is one run.
    - **Selected PRs.** Set `SWAMPED_AUTO_REVIEW_PRS` to a comma-separated list of PR numbers to handle their pushes and conversations automatically.
    - **All eligible PRs.** Set `SWAMPED_AUTO_REVIEW_ALL_PRS=true`. Existing open PRs enter on their next event or a manual request.
 
 Swamped reports the checks and commit statuses GitHub shows on the PR's current head, including external CI. It also checks for fork workflows awaiting maintainer approval. CI is informational and does not affect the review verdict. Each review refreshes the summary. To refresh it as soon as a CI workflow completes, add its display name to the caller's `workflow_run.workflows` list. The caller needs `checks: read`, `statuses: read` and `actions: read`.
 
-Two more optional workflow inputs are `excluded_prs` (PR numbers to skip, including comment requests and manual dispatch) and `resolve_legacy_claude_threads` (default false, allows resolving verified older Claude bot threads). See the [callable workflow](.github/workflows/intake.yml) for the complete interface.
+To leave an existing backlog alone, set `SWAMPED_EXCLUDE_PRS_OPENED_BEFORE` in the example caller, or pass `exclude_prs_opened_before: '2027-01-01'` directly. A PR opened on January 1 (UTC) qualifies. A PR opened on December 31 stays excluded after a push or reopen. A blank date leaves all opening dates eligible.
+
+Both the date cutoff and `excluded_prs` (a list of PR numbers) apply to automatic events, comment requests, and manual preview or publish. The optional `resolve_legacy_claude_threads` input allows resolving verified older Claude bot threads. See the [callable workflow](.github/workflows/intake.yml) for the complete interface.
 
 The [root action](action.yml) performs analysis and emits `active`. Its inputs are `pr`, `claude_token` and optionally `trigger`. On an active run it writes `.swamped/.review/handoff.json` for the publisher. The [installation example](examples/pr-review-assistant.yml) calls the reusable workflow so permissions, concurrency, quiet period, and publication work together. For direct action use, supply a clean trusted default-branch workspace on Ubuntu, a read-only job token, and the same timeout as the analysis job. The source fetch supports public GitHub.com repos.
 

@@ -2,6 +2,14 @@ export function excluded(pr: number) { return prInList(pr, process.env.EXCLUDED_
 
 export type Trigger = "review" | "activity" | "comment" | "sync" | "ci"
 
+export function openingCutoff(date: string) {
+  if (!date) return undefined
+  const time = Date.parse(date + "T00:00:00Z")
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || !Number.isFinite(time) || new Date(time).toISOString().slice(0, 10) !== date)
+    throw Error("exclude_prs_opened_before must be a valid YYYY-MM-DD date")
+  return time
+}
+
 export function prInList(pr: number, list: string) {
   return list.split(/[\s,]+/).some((value) => /^[1-9]\d*$/.test(value) && Number(value) === pr)
 }

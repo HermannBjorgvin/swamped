@@ -5,6 +5,7 @@ on:
       auto_review_all_prs: { type: boolean, default: false }
       auto_review_prs: { type: string, default: '' }
       excluded_prs: { type: string, default: '' }
+      exclude_prs_opened_before: { type: string, default: '', description: 'Skip PRs opened before this UTC date (YYYY-MM-DD)' }
       maintainer: { type: string, default: '' }
       resolve_legacy_claude_threads: { type: boolean, default: false }
     secrets:
@@ -17,9 +18,6 @@ env:
 jobs:
   select:
     if: >-
-      (github.event_name == 'workflow_dispatch' || inputs.auto_review_all_prs || inputs.auto_review_prs != '' ||
-        (github.event_name == 'issue_comment' && github.event.sender.login == (inputs.maintainer || github.repository_owner) &&
-          github.event.comment.user.login == github.event.sender.login)) &&
       (github.event_name != 'workflow_dispatch' || github.ref_name == github.event.repository.default_branch) &&
       (github.event_name != 'issue_comment' || (github.event.issue.pull_request && github.event.comment.user.type != 'Bot'))
     runs-on: ubuntu-latest
@@ -39,6 +37,7 @@ jobs:
         env:
           AUTO_REVIEW_ALL_PRS: ${{ inputs.auto_review_all_prs && 'true' || 'false' }}
           AUTO_REVIEW_PRS: ${{ inputs.auto_review_prs }}
+          EXCLUDE_PRS_OPENED_BEFORE: ${{ inputs.exclude_prs_opened_before }}
           GH_TOKEN: ${{ github.token }}
         run: node select.ts
       - name: Verify quiet-period configuration
