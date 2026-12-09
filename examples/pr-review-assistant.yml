@@ -32,6 +32,8 @@ jobs:
       contents: write
       pull-requests: write
       issues: read
+      checks: read
+      statuses: read
     uses: HermannBjorgvin/swamped/.github/workflows/intake.yml@RELEASE_SHA
     with:
       auto_review: ${{ vars.SWAMPED_ENABLED == 'true' }}

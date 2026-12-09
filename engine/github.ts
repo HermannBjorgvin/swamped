@@ -198,38 +198,10 @@ export async function snapshot(number: number, cached?: { files: SourceFile[]; m
     threads: relevantThreads,
   }
 
-  // Trusted caller configuration: workflow display name -> changed-path regex.
-  const rules: Record<string, string> = JSON.parse(process.env.CI_RULES || "{}")
-  const affected = files.flatMap(f => [f.path, f.previous || ""])
-  const expected = Object.entries(rules).filter(([, pattern]) => {
-    const rule = new RegExp(pattern)
-    return affected.some(path => rule.test(path))
-  })
-  const runs = expected.length
-    ? await api.paginate(api.rest.actions.listWorkflowRunsForRepo, {
-        ...target,
-        event: "pull_request",
-        head_sha: pr.head.sha,
-        per_page: 100,
-      })
-    : []
-  const conclusions = expected.map(
-    ([name]) =>
-      runs
-        .filter(
-          (r) =>
-            r.name === name &&
-            r.head_repository?.id === pr.head.repo?.id &&
-            r.head_branch === pr.head.ref &&
-            (!r.pull_requests?.length ||
-              r.pull_requests.some((p) => p.number === number && p.base.sha === pr.base.sha)),
-        )
-        .sort((a, b) => b.id - a.id)[0]?.conclusion,
-  )
   const input: Input = {
     active,
     sha: pr.head.sha,
-    ci: ciStatus(conclusions),
+    ci: active ? await reportedCI(number, pr) : "no checks reported yet",
     gaps,
     threads: [...relevantThreads.map((t) => t.id), ...summaryChecks.map((f) => f.id)],
   }
@@ -237,9 +209,85 @@ export async function snapshot(number: number, cached?: { files: SourceFile[]; m
 
 }
 
-export function ciStatus(conclusions: (string | null | undefined)[]): Input["ci"] {
-  if (!conclusions.length) return "inapplicable"
-  if (conclusions.some((c) => c && c !== "success" && c !== "action_required")) return "failed"
-  if (conclusions.includes("action_required")) return "awaiting maintainer approval"
-  return conclusions.every((c) => c === "success") ? "passed" : "pending"
+
+type Revision = { head: { sha: string; ref: string; repo: { id: number; owner: { login: string } } | null }; base: { sha: string } }
+type Context =
+  | { __typename: "StatusContext"; state: string }
+  | { __typename: "CheckRun"; status: string; conclusion: string | null;
+      checkSuite: { workflowRun: { workflow: { name: string } } | null } | null }
+
+const ownWorkflow = (name?: string | null) =>
+  !!name && (name === process.env.GITHUB_WORKFLOW || name === "PR review conversation")
+
+async function checkStates(number: number, sha: string) {
+  const states: string[] = []
+  let after: string | null = null
+  do {
+    type Response = { repository: { pullRequest: { commits: { nodes: { commit: {
+      oid: string; statusCheckRollup: { contexts: Page<Context> } | null
+    } }[] } } } }
+    const result: Response = await api.graphql<Response>(
+      `query ReportedChecks($owner:String!, $repo:String!, $number:Int!, $after:String) {
+        repository(owner:$owner,name:$repo){pullRequest(number:$number){commits(last:1){nodes{commit{
+          oid statusCheckRollup{contexts(first:100,after:$after){${page} nodes{
+            __typename ... on StatusContext{state}
+            ... on CheckRun{status conclusion checkSuite{workflowRun{workflow{name}}}}
+          }}}
+        }}}}}
+      }`, { ...target, number, after })
+    const commit = result.repository.pullRequest.commits.nodes[0]?.commit
+    if (commit?.oid !== sha) throw Error("PR head changed while reading checks")
+    const contexts = commit.statusCheckRollup?.contexts
+    for (const check of contexts?.nodes || []) {
+      if (check.__typename === "StatusContext") states.push(check.state)
+      else if (!ownWorkflow(check.checkSuite?.workflowRun?.workflow.name))
+        states.push(check.status === "COMPLETED" ? check.conclusion || "UNKNOWN" : check.status)
+    }
+    after = contexts?.pageInfo.hasNextPage ? contexts.pageInfo.endCursor : null
+  } while (after)
+  return states
+}
+
+async function awaitingApproval(number: number, { head, base }: Revision) {
+  // Fork runs can require approval before GitHub creates any check runs.
+  const runs = await api.paginate(api.rest.actions.listWorkflowRunsForRepo, {
+    ...target, event: "pull_request", head_sha: head.sha, per_page: 100,
+  })
+  const latest = new Map<number, typeof runs[number]>()
+  for (const run of runs) {
+    if (ownWorkflow(run.name) || !head.repo || run.head_repository?.id !== head.repo.id || run.head_branch !== head.ref) continue
+    if (run.pull_requests?.length && !run.pull_requests.some(p => p.number === number && p.base.sha === base.sha)) continue
+    const prior = latest.get(run.workflow_id)
+    if (!prior || run.id > prior.id) latest.set(run.workflow_id, run)
+  }
+  const gated = [...latest.values()].filter(run => run.conclusion === "action_required")
+  if (gated.some(run => run.pull_requests?.length)) return true
+  if (!gated.length || !head.repo) return false
+  // GitHub often omits the PR association on fork runs. A fork branch can also
+  // target two base branches, so only infer approval for an unambiguous head.
+  const candidates = await api.paginate(api.rest.pulls.list, {
+    ...target, state: "open", head: head.repo.owner.login + ":" + head.ref, per_page: 100,
+  })
+  const matching = candidates.filter(pr => pr.head.sha === head.sha && pr.head.repo?.id === head.repo?.id)
+  return matching.length === 1 && matching[0].number === number
+}
+
+export async function reportedCI(number: number, revision: Revision): Promise<Input["ci"]> {
+  try {
+    const [states, approval] = await Promise.all([checkStates(number, revision.head.sha), awaitingApproval(number, revision)])
+    return ciStatus(states, approval)
+  } catch (error) {
+    console.warn("CI status unavailable:", error instanceof Error ? error.message : "GitHub request failed")
+    return "unavailable"
+  }
+}
+
+export function ciStatus(states: string[], approval = false): Input["ci"] {
+  const failed = states.some(s => ["FAILURE", "ERROR", "TIMED_OUT", "STARTUP_FAILURE", "CANCELLED", "STALE"].includes(s))
+  if (approval) return failed ? "failed; also awaiting maintainer approval" : "awaiting maintainer approval"
+  if (failed) return "failed"
+  if (states.includes("ACTION_REQUIRED")) return "action required"
+  if (!states.length) return "no checks reported yet"
+  if (states.some(s => !["SUCCESS", "SKIPPED", "NEUTRAL"].includes(s))) return "pending"
+  return states.includes("SUCCESS") ? "passed" : "skipped or neutral"
 }

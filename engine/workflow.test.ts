@@ -3,7 +3,7 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { test } from "node:test"
 import assert from "node:assert/strict"
-import { api, snapshot, ciStatus } from "./github.ts"
+import { api, snapshot } from "./github.ts"
 import { source } from "./source.ts"
 import { prepare, prepareValidation, seal, load, type Plan, type Handoff } from "./runtime.ts"
 import { readCursor, unhandled, type Reply } from "./replies.ts"
@@ -70,7 +70,9 @@ test("review lifecycle against simulated GitHub, without models or external writ
     const url = api.request.endpoint(opts).url
     let data: unknown
     if (url.endsWith("/graphql")) {
-      if (String(opts.query).includes("mutation($id:ID!){resolveReviewThread")) {
+      if (String(opts.query).includes("query ReportedChecks")) {
+        data = { data: { repository: { pullRequest: { commits: { nodes: [{ commit: { oid: head, statusCheckRollup: null } }] } } } } }
+      } else if (String(opts.query).includes("mutation($id:ID!){resolveReviewThread")) {
         writes++
         const { id } = opts.variables as { id: string }
         if (resolutionFailure && deniedThreads.has(id)) {
@@ -118,7 +120,8 @@ test("review lifecycle against simulated GitHub, without models or external writ
         c.body = String(opts.body); c.editor = "github-actions[bot]"; c.updated_at = time()
         data = c
       } else data = add(String(opts.body), "github-actions[bot]")
-    } else if (url.includes("/comments")) data = structuredClone(comments)
+    } else if (url.includes("/actions/runs")) data = { total_count: 0, workflow_runs: [] }
+    else if (url.includes("/comments")) data = structuredClone(comments)
     else if (url.includes("/reviews")) data = structuredClone(reviews)
     else data = { state: closed ? "closed" : "open", draft, title: "Repair connection", body: "A cohesive repair.",
       head: { sha: head }, base: { sha: base }, user: { login: author } }
@@ -442,12 +445,4 @@ test("review lifecycle against simulated GitHub, without models or external writ
     }
     assert.equal(reviews.length, 0)
   })
-})
-
-test("CI remains separate and distinguishes approval gates", () => {
-  assert.equal(ciStatus(["success", "action_required"]), "awaiting maintainer approval")
-  assert.equal(ciStatus(["failure", "action_required"]), "failed")
-  assert.equal(ciStatus([undefined, "success"]), "pending")
-  assert.equal(ciStatus(["success"]), "passed")
-  assert.equal(ciStatus([]), "inapplicable")
 })

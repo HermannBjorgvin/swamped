@@ -6,7 +6,7 @@
 4. On the default branch, open **Actions → PR review assistant → Run workflow**. Pick a PR number and **preview**. Inspect the job logs. Choose **publish** on a test PR to check the resulting comments.
 5. Set `SWAMPED_PILOT_PRS` to a comma-separated list of PR numbers for automatic handling, or set `SWAMPED_ENABLED=true` to handle all eligible PRs. After enabling the pilot, reply to its PR and verify the workflow handles the conversation. Existing open PRs can be picked up on their next event or by dispatching them individually.
 
-The default example listens for PR opens, updates, review requests and conversations. To show CI status as well, add your CI workflow display names to the caller's `workflow_run.workflows` list and set `ci_rules` under the job's `with`. Each rule maps a workflow name to a regex matching affected paths, for example `ci_rules: '{"Tests":"."}'`. CI is reported separately from the review verdict. For repos with no matching rule the summary reports CI as inapplicable.
+Swamped reports the checks and commit statuses GitHub shows on the PR's current head, including external CI. It also checks for fork workflows awaiting maintainer approval. CI is informational and does not affect the review verdict. Each review refreshes the summary. To refresh it as soon as a CI workflow completes, add its display name to the caller's `workflow_run.workflows` list. The caller needs `checks: read`, `statuses: read` and `actions: read`.
 
 Two more optional workflow inputs are `excluded_prs` (comma- or space-separated PR numbers, including manual dispatch) and `legacy_claude_threads` (default false, allows resolving verified older Claude bot threads). See the [callable workflow](.github/workflows/intake.yml) for the complete interface.
 

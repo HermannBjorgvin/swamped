@@ -4,7 +4,6 @@ on:
     inputs:
       excluded_prs: { type: string, default: '' }
       maintainer: { type: string, default: '' }
-      ci_rules: { type: string, default: '{}' }
       legacy_claude_threads: { type: boolean, default: false }
       pr: { required: true, type: number }
       trigger: { required: true, type: string }
@@ -19,7 +18,6 @@ concurrency:
 env:
   EXCLUDED_PRS: ${{ inputs.excluded_prs }}
   PR_MAINTAINER: ${{ inputs.maintainer }}
-  CI_RULES: ${{ inputs.ci_rules }}
   LEGACY_CLAUDE_THREADS: ${{ inputs.legacy_claude_threads }}
   REVIEW_TRIGGER: ${{ inputs.trigger }}
   PR_NUMBER: ${{ inputs.pr }}
@@ -31,6 +29,8 @@ jobs:
       contents: read
       pull-requests: read
       issues: read
+      checks: read
+      statuses: read
       actions: read
     outputs:
       active: ${{ steps.assess.outputs.active }}
@@ -79,6 +79,8 @@ jobs:
       contents: write
       actions: read
       issues: read
+      checks: read
+      statuses: read
       pull-requests: write
     steps:
       - uses: $/setup

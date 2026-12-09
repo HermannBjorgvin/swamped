@@ -6,7 +6,6 @@ on:
       pilot_prs: { type: string, default: '' }
       excluded_prs: { type: string, default: '' }
       maintainer: { type: string, default: '' }
-      ci_rules: { type: string, default: '{}' }
       legacy_claude_threads: { type: boolean, default: false }
     secrets:
       claude_token: { required: true }
@@ -14,7 +13,6 @@ permissions: {}
 env:
   EXCLUDED_PRS: ${{ inputs.excluded_prs }}
   PR_MAINTAINER: ${{ inputs.maintainer }}
-  CI_RULES: ${{ inputs.ci_rules }}
   LEGACY_CLAUDE_THREADS: ${{ inputs.legacy_claude_threads }}
 jobs:
   select:
@@ -70,12 +68,13 @@ jobs:
       contents: write
       pull-requests: write
       issues: read
+      checks: read
+      statuses: read
       actions: read
     uses: ./.github/workflows/pr-review-one.yml
     with:
       excluded_prs: ${{ inputs.excluded_prs }}
       maintainer: ${{ inputs.maintainer }}
-      ci_rules: ${{ inputs.ci_rules }}
       legacy_claude_threads: ${{ inputs.legacy_claude_threads }}
       pr: ${{ fromJSON(needs.select.outputs.pr) }}
       trigger: ${{ needs.select.outputs.trigger }}

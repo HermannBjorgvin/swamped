@@ -20,7 +20,7 @@ export type Assessment = z.infer<typeof assessment>
 export interface Input {
   active: boolean
   sha: string
-  ci: "passed" | "pending" | "failed" | "awaiting maintainer approval" | "inapplicable"
+  ci: "passed" | "pending" | "failed" | "awaiting maintainer approval" | "no checks reported yet" | "skipped or neutral" | "action required" | "unavailable" | "failed; also awaiting maintainer approval"
   gaps: string[]
   threads: string[]
 }
