@@ -1,0 +1,64 @@
+name: Preview Swamped candidate
+# Repository-owner dispatch: candidate code executes with the Claude credential.
+# This file must be on the default branch before GitHub can dispatch it.
+on:
+  workflow_dispatch:
+    inputs:
+      revision:
+        description: Full commit SHA of trusted Swamped code to test
+        required: true
+        type: string
+      pr:
+        description: Open Swamped PR to analyze without publishing
+        required: true
+        type: string
+permissions:
+  contents: read
+  pull-requests: read
+  issues: read
+  actions: read
+  checks: read
+  statuses: read
+jobs:
+  preview:
+    if: github.actor == github.repository_owner && github.ref_name == github.event.repository.default_branch
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Validate inputs
+        env:
+          REVISION: ${{ inputs.revision }}
+          PR_NUMBER: ${{ inputs.pr }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          [[ "$REVISION" =~ ^[a-f0-9]{40}$ ]]
+          [[ "$PR_NUMBER" =~ ^[1-9][0-9]*$ ]]
+          branches=$(gh api "repos/$GITHUB_REPOSITORY/commits/$REVISION/branches-where-head" --jq 'length')
+          [[ "$branches" -gt 0 ]]
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          persist-credentials: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /CLAUDE.md
+            /AGENTS.md
+            /.github/pull_request_template.md
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ inputs.revision }}
+          path: candidate
+          persist-credentials: false
+      - uses: ./candidate/setup
+      - name: Analyze candidate and preview publication
+        working-directory: .swamped
+        env:
+          CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ inputs.pr }}
+          REVIEW_TRIGGER: review
+        run: |
+          REVIEW_STAGE=analyze node run.ts "$PR_NUMBER"
+          if grep -qx 'active=true' "$GITHUB_OUTPUT"; then
+            REVIEW_STAGE=report node run.ts "$PR_NUMBER"
+          fi
