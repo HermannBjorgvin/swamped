@@ -48,6 +48,21 @@ JSON
 
 Use your caller's actual filename if you renamed it. This policy targets only that workflow, leaving other workflows' event policies alone. Swamped runs trusted workflow code and reads contributor source without executing it; keep that boundary when customizing the caller. See [GitHub's event-policy guidance](https://docs.github.com/en/actions/reference/security/securely-using-pull_request_target#default-policy-for-pull_request_target) and [policy API](https://docs.github.com/en/rest/actions/policies#create-a-repository-actions-policy).
 
+## Verify the installation
+
+Use an eligible test PR: enable all-PR intake in a test repository, or select a PR and reopen it. Allow the five-minute quiet period after each event.
+
+| Event | What to verify |
+| --- | --- |
+| Open or reopen the PR | The `pull_request_target` run reaches jobs instead of failing at startup, and intake produces a question or a code review. |
+| Push an update | A `synchronize` event starts the workflow and the summary reflects the new revision. A push alone need not repeat code review; pending discussion is still handled. |
+| Reply with a courtesy such as “Thanks” | The reply is recorded without another code review or duplicate summary. |
+| Ask “Please review this PR again” | A fresh review runs through intake and updates the existing summary. |
+
+When code review recommends merging and bot approvals are enabled, verify an **Approved** review in the PR timeline. A comment recommendation alone does not verify that permission. Approval does not merge the PR or replace the maintainer's CI check.
+
+CI-completion events can replace an earlier run during the quiet period. A cancelled quiet-period run is expected when a newer run for the same PR takes over; check that the surviving run finishes. A manual preview cannot verify publication, automatic event policy, or reply handling.
+
 ## Development and first release
 
 Use Node 24. From `engine/`, run `npm ci --ignore-scripts`, `npm run typecheck` and `npm test`. Tests exercise selection, SDK tool permissions and sanitized errors, Git source handling, and the actual LangGraph lifecycle against simulated GitHub data. See [the architecture](ARCHITECTURE.md) for graph nodes, model choices, recovery and candidate previews.
