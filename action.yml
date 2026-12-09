@@ -1,4 +1,4 @@
-name: PR Intake Review
+name: Swamped
 description: Assess PR scope, classify replies and prepare a structured code review for publication.
 author: Hermann Björgvin
 branding:
@@ -24,7 +24,7 @@ runs:
     - uses: $/setup
     - id: plan
       shell: bash
-      working-directory: .pr-intake
+      working-directory: .swamped
       env:
         GH_TOKEN: ${{ github.token }}
         PR_NUMBER: ${{ inputs.pr }}
@@ -39,15 +39,15 @@ runs:
         claude_code_oauth_token: ${{ inputs.claude_token }}
         allow_fork_prs: 'true'
         allowed_non_write_users: '*'
-        prompt: Follow .pr-intake/reply-prompt.md. Classify the replies in .pr-intake/.review/replies.json.
+        prompt: Follow .swamped/reply-prompt.md. Classify the replies in .swamped/.review/replies.json.
         claude_args: >-
           --model haiku --effort low --max-turns 4 --tools "Read,StructuredOutput"
-          --allowedTools "Read(./.pr-intake/.review/replies.json),Read(./.pr-intake/reply-prompt.md),StructuredOutput"
+          --allowedTools "Read(./.swamped/.review/replies.json),Read(./.swamped/reply-prompt.md),StructuredOutput"
           --json-schema '${{ steps.plan.outputs.replySchema }}'
     - name: Capture conversation failure
       if: "!cancelled() && (steps.triage.outcome == 'success' || steps.triage.outcome == 'failure')"
       shell: bash
-      working-directory: .pr-intake
+      working-directory: .swamped
       env:
         MODEL_STAGE: triage
         MODEL_OUTCOME: ${{ steps.triage.outcome }}
@@ -56,7 +56,7 @@ runs:
     - id: normalize
       if: steps.plan.outputs.usable == 'true'
       shell: bash
-      working-directory: .pr-intake
+      working-directory: .swamped
       env:
         REPLY_JSON: ${{ steps.triage.outputs.structured_output }}
       run: node normalize.ts
@@ -68,15 +68,15 @@ runs:
         claude_code_oauth_token: ${{ inputs.claude_token }}
         allow_fork_prs: 'true'
         allowed_non_write_users: '*'
-        prompt: Follow .pr-intake/intake-prompt.md for the scope assessment.
+        prompt: Follow .swamped/intake-prompt.md for the scope assessment.
         claude_args: >-
           --model sonnet --effort low --max-turns 10 --tools "Read,Glob,Grep,StructuredOutput"
-          --allowedTools "Read(./.pr-intake/.review/**),Read(./.pr-intake/intake-prompt.md),Glob,Grep,StructuredOutput"
+          --allowedTools "Read(./.swamped/.review/**),Read(./.swamped/intake-prompt.md),Glob,Grep,StructuredOutput"
           --json-schema '${{ steps.plan.outputs.intakeSchema }}'
     - name: Capture intake failure
       if: "!cancelled() && (steps.intake.outcome == 'success' || steps.intake.outcome == 'failure')"
       shell: bash
-      working-directory: .pr-intake
+      working-directory: .swamped
       env:
         MODEL_STAGE: intake
         MODEL_OUTCOME: ${{ steps.intake.outcome }}
@@ -85,7 +85,7 @@ runs:
     - id: gate
       if: steps.normalize.outputs.review == 'true'
       shell: bash
-      working-directory: .pr-intake
+      working-directory: .swamped
       env:
         INTAKE_JSON: ${{ steps.intake.outputs.structured_output }}
       run: node gate.ts
@@ -97,16 +97,16 @@ runs:
         claude_code_oauth_token: ${{ inputs.claude_token }}
         allow_fork_prs: 'true'
         allowed_non_write_users: '*'
-        prompt: Follow the trusted instructions in .pr-intake/review-prompt.md.
+        prompt: Follow the trusted instructions in .swamped/review-prompt.md.
         claude_args: >-
           --model opus --effort medium
           --tools "Read,Glob,Grep,StructuredOutput"
-          --allowedTools "Read(./.pr-intake/.review/**),Read(./.pr-intake/review-prompt.md),Read(./.github/pull_request_template.md),Read(./CLAUDE.md),Read(./AGENTS.md),Glob,Grep,StructuredOutput"
+          --allowedTools "Read(./.swamped/.review/**),Read(./.swamped/review-prompt.md),Read(./.github/pull_request_template.md),Read(./CLAUDE.md),Read(./AGENTS.md),Glob,Grep,StructuredOutput"
           --json-schema '${{ steps.plan.outputs.schema }}'
     - name: Capture code review failure
       if: "!cancelled() && (steps.claude.outcome == 'success' || steps.claude.outcome == 'failure')"
       shell: bash
-      working-directory: .pr-intake
+      working-directory: .swamped
       env:
         MODEL_STAGE: claude
         MODEL_OUTCOME: ${{ steps.claude.outcome }}
@@ -115,7 +115,7 @@ runs:
     - id: validate
       if: steps.plan.outputs.active == 'true'
       shell: bash
-      working-directory: .pr-intake
+      working-directory: .swamped
       env:
         GH_TOKEN: ${{ github.token }}
         PR_NUMBER: ${{ inputs.pr }}
@@ -129,15 +129,15 @@ runs:
         claude_code_oauth_token: ${{ inputs.claude_token }}
         allow_fork_prs: 'true'
         allowed_non_write_users: '*'
-        prompt: Follow .pr-intake/reply-prompt.md. Classify .pr-intake/.review/late-replies.json for late-review validation.
+        prompt: Follow .swamped/reply-prompt.md. Classify .swamped/.review/late-replies.json for late-review validation.
         claude_args: >-
           --model haiku --effort low --max-turns 4 --tools "Read,StructuredOutput"
-          --allowedTools "Read(./.pr-intake/.review/late-replies.json),Read(./.pr-intake/reply-prompt.md),StructuredOutput"
+          --allowedTools "Read(./.swamped/.review/late-replies.json),Read(./.swamped/reply-prompt.md),StructuredOutput"
           --json-schema '${{ steps.validate.outputs.replySchema }}'
     - name: Capture late-reply failure
       if: "!cancelled() && (steps.late.outcome == 'success' || steps.late.outcome == 'failure')"
       shell: bash
-      working-directory: .pr-intake
+      working-directory: .swamped
       env:
         MODEL_STAGE: late
         MODEL_OUTCOME: ${{ steps.late.outcome }}
@@ -146,7 +146,7 @@ runs:
     - name: Seal review handoff
       if: steps.plan.outputs.active == 'true'
       shell: bash
-      working-directory: .pr-intake
+      working-directory: .swamped
       env:
         PR_NUMBER: ${{ inputs.pr }}
         REVIEW_STAGE: seal

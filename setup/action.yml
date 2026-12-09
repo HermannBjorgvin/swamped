@@ -1,4 +1,4 @@
-name: Prepare PR Intake runtime
+name: Prepare Swamped runtime
 description: Install the release's locked runtime in a fresh workspace directory.
 runs:
   using: composite
@@ -10,10 +10,10 @@ runs:
       env:
         ENGINE: ${{ github.action_path }}/../engine
       run: |
-        mkdir "$GITHUB_WORKSPACE/.pr-intake"
+        mkdir "$GITHUB_WORKSPACE/.swamped"
         for file in "$ENGINE"/*.ts; do
-          [[ "$file" == *.test.ts ]] || cp "$file" "$GITHUB_WORKSPACE/.pr-intake/"
+          [[ "$file" == *.test.ts ]] || cp "$file" "$GITHUB_WORKSPACE/.swamped/"
         done
-        cp "$ENGINE"/*-prompt.md "$ENGINE"/package*.json "$GITHUB_WORKSPACE/.pr-intake/"
-        cd "$GITHUB_WORKSPACE/.pr-intake"
+        cp "$ENGINE"/*-prompt.md "$ENGINE"/package*.json "$GITHUB_WORKSPACE/.swamped/"
+        cd "$GITHUB_WORKSPACE/.swamped"
         npm ci --ignore-scripts --omit=dev --no-audit

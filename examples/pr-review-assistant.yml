@@ -32,10 +32,10 @@ jobs:
       contents: write
       pull-requests: write
       issues: read
-    uses: HermannBjorgvin/pr-intake/.github/workflows/intake.yml@RELEASE_SHA
+    uses: HermannBjorgvin/swamped/.github/workflows/intake.yml@RELEASE_SHA
     with:
-      auto_review: ${{ vars.PR_INTAKE_ENABLED == 'true' }}
-      pilot_prs: ${{ vars.PR_INTAKE_PILOT_PRS }}
-      maintainer: ${{ vars.PR_INTAKE_MAINTAINER }}
+      auto_review: ${{ vars.SWAMPED_ENABLED == 'true' }}
+      pilot_prs: ${{ vars.SWAMPED_PILOT_PRS }}
+      maintainer: ${{ vars.SWAMPED_MAINTAINER }}
     secrets:
       claude_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}

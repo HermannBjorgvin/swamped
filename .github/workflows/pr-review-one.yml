@@ -56,7 +56,7 @@ jobs:
           # A failed-jobs rerun must reuse the successful analyze job's artifact.
           name: review-handoff-${{ inputs.pr }}
           overwrite: true
-          path: .pr-intake/.review/handoff.json
+          path: .swamped/.review/handoff.json
           include-hidden-files: true
           if-no-files-found: error
           retention-days: 1
@@ -85,8 +85,8 @@ jobs:
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           name: review-handoff-${{ inputs.pr }}
-          path: .pr-intake/.review
-      - working-directory: .pr-intake
+          path: .swamped/.review
+      - working-directory: .swamped
         env:
           GH_TOKEN: ${{ github.token }}
           REVIEW_STAGE: ${{ inputs.publish && 'publish' || 'report' }}

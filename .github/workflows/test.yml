@@ -1,4 +1,4 @@
-name: Test PR Intake
+name: Test Swamped
 on: [push, pull_request]
 permissions:
   contents: read

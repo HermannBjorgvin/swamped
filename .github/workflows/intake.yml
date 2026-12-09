@@ -1,4 +1,4 @@
-name: PR Intake
+name: Swamped
 on:
   workflow_call:
     inputs:
@@ -35,7 +35,7 @@ jobs:
     steps:
       - uses: $/setup
       - id: select
-        working-directory: .pr-intake
+        working-directory: .swamped
         env:
           AUTO_REVIEW: ${{ inputs.auto_review && 'true' || 'false' }}
           PILOT_PRS: ${{ inputs.pilot_prs }}
@@ -43,7 +43,7 @@ jobs:
         run: node select.ts
       - name: Verify quiet-period configuration
         if: steps.select.outputs.pr != '' && steps.select.outputs.wait == 'true'
-        working-directory: .pr-intake
+        working-directory: .swamped
         env:
           GH_TOKEN: ${{ github.token }}
         run: node check-wait.ts
@@ -99,7 +99,7 @@ jobs:
         with:
           name: review-failure-${{ needs.select.outputs.pr }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/review-failure
-      - working-directory: .pr-intake
+      - working-directory: .swamped
         env:
           GH_TOKEN: ${{ github.token }}
           PR_NUMBER: ${{ needs.select.outputs.pr }}
