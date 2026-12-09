@@ -1,0 +1,8 @@
+flowchart TD
+    Review["🐬 Check the code and earlier feedback"] --> Fix["Concrete defect → request changes"]
+    Review --> Evidence["Missing evidence → ask the author"]
+    Review --> Choice["Product decision → ask the maintainer"]
+    Review --> Ready["Looks good → recommend merging"]
+    Fix & Evidence & Choice --> Reply["Reply on the PR when ready"]
+    Reply --> Review
+    Ready --> Merge["Maintainer checks CI and decides whether to merge"]

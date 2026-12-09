@@ -1,0 +1,11 @@
+flowchart TD
+    PR["Pull request"] --> Intake["🐬 Read the description and diff"]
+    Intake --> Feature{"New feature from a contributor?"}
+    Feature -->|Yes| Ask["Ask the maintainer if they want it"]
+    Ask -->|Defer| Hold["Hold for a revised scope or decision"]
+    Ask -->|Approve| Scope
+    Feature -->|No| Scope{"Would a split help?"}
+    Scope -->|Yes| Author["Ask the author why the changes belong together"]
+    Author -->|Keep together| Review["Review the code"]
+    Author -->|Split| Revise["Wait for the revised PR"]
+    Scope -->|No| Review
