@@ -1,5 +1,5 @@
 import { excluded, type Trigger } from "./policy.ts"
-import { prepare, prepareValidation, seal, publication, makePlan } from "./runtime.ts"
+import { publication, makePlan } from "./runtime.ts"
 import { snapshot } from "./github.ts"
 import { notify } from "./notify.ts"
 import { publish } from "./publish.ts"
@@ -12,9 +12,11 @@ const trigger = process.env.REVIEW_TRIGGER || "review"
 if (!["review", "activity", "comment", "sync", "ci"].includes(trigger)) throw Error("Unknown review trigger")
 switch (stage) {
   case "preview": console.log(makePlan(await snapshot(number), trigger as Trigger)); break
-  case "plan": await prepare(number, trigger as Trigger); break
-  case "validate": await prepareValidation(number); break
-  case "seal": await seal(); break
+  case "analyze": {
+    const { analyze } = await import("./graph.ts")
+    await analyze(number, trigger as Trigger)
+    break
+  }
   case "report":
   case "publish": {
     const { handoff, current, rejection } = await publication(number)

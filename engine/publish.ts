@@ -3,6 +3,7 @@ import { verdict } from "./verdict.ts"
 import { intakeComment, sameQuestion, waitingOn, type Intake } from "./intake.ts"
 import { checkpoint, readCursor } from "./replies.ts"
 import { resolvableThreads, resolutionDenied } from "./threads.ts"
+import { clearFailure, failureBlock, failureReason, readFailure } from "./failure.ts"
 import { notify } from "./notify.ts"
 import type { Handoff } from "./runtime.ts"
 import type { Snapshot } from "./freshness.ts"
@@ -30,20 +31,23 @@ export async function publish(handoff: Handoff, current: Snapshot, canPublish: b
     else await api.rest.issues.createComment({ ...target, issue_number: number, body: message })
   }
   function liveStatus(code: string, same: boolean) { return same ? code : "New revision awaiting review" }
-  const refresh = async (status?: string) => {
-    const code = /^Code assessment: (.+)$/m.exec(previous)?.[1] || "Awaiting code review"
-    const same = previous.includes(`\nReviewed commit: \`${input.sha}\` · base \`${context.base}\`\n`)
-    const state = status || liveStatus(code, same)
-    if (!previous) {
+  const refresh = async (status?: string, recovered = false) => {
+    const body = recovered ? clearFailure(previous) : previous
+    const code = /^Code assessment: (.+)$/m.exec(body)?.[1] || "Awaiting code review"
+    const same = body.includes(`\nReviewed commit: \`${input.sha}\` · base \`${context.base}\`\n`)
+    const state = readFailure(body) ? "Review incomplete" : status || liveStatus(code, same)
+    if (!body) {
       await publishSummary([heading, "", "Status: " + state, "", "Current CI: " + input.ci].join("\n"))
       return
     }
-    let message = previous.replace(/^Status: .*$/m, "Status: " + state).replace(/^Current CI: .*$/m, "Current CI: " + input.ci)
-    if (!same && previous.includes("Reviewed commit:") && !previous.includes("<!-- review-stale -->")) {
-      const historical = previous.replace(/\n<!-- review-replies-v1 [A-Za-z0-9+/=]+ -->$/, "")
+    let message = body.replace(/^Status: .*$/m, "Status: " + state).replace(/^Current CI: .*$/m, "Current CI: " + input.ci)
+    if (!same && body.includes("Reviewed commit:") && !body.includes("<!-- review-stale -->")) {
+      const diagnostic = readFailure(body)
+      const historical = clearFailure(body).replace(/\n<!-- review-replies-v1 [A-Za-z0-9+/=]+ -->$/, "")
       message = [heading, "", "Status: " + state, "", "Current CI: " + input.ci, "",
         "The code has changed since the assessment below.", "", "<!-- review-stale -->",
-        "<details><summary>Previous assessment</summary>", "", historical, "", "</details>"].join("\n")
+        "<details><summary>Previous assessment</summary>", "", historical, "", "</details>"].join("\n") +
+        (diagnostic ? failureBlock(diagnostic.head, diagnostic.base, diagnostic.failure) : "")
     }
     await publishSummary(message)
   }
@@ -61,7 +65,7 @@ export async function publish(handoff: Handoff, current: Snapshot, canPublish: b
       if (await currentRevision()) await api.rest.issues.updateComment({ ...target, comment_id: old.id, body: archived })
     }
   }
-  if (reuse || (!scope && pending)) {
+  if (!handoff.failure && (reuse || (!scope && pending))) {
     if (pending && !canPublish) console.log(intakeComment(prior, maintainer, context.author).split("\n<!--")[0])
     await closeSuperseded(data.intake?.id)
     await refresh(pending ? holdStatus(prior) : prior?.reviewDue ? "Awaiting fresh code review" : undefined)
@@ -70,8 +74,8 @@ export async function publish(handoff: Handoff, current: Snapshot, canPublish: b
   if (scope) {
     if (scope.head !== input.sha || scope.base !== context.base) throw Error("Intake evaluated a different revision")
     const waiting = waitingOn(scope) !== "ready"
-    scope.reviewDue = !waiting && !!data.intake
-    if (waiting || data.intake) {
+    scope.reviewDue = !waiting && (!!data.intake || !!handoff.failure)
+    if (waiting || data.intake || handoff.failure) {
       const message = intakeComment(scope, maintainer, context.author)
       console.log(message.split("\n<!--")[0])
       let keepId = data.intake?.id
@@ -85,10 +89,21 @@ export async function publish(handoff: Handoff, current: Snapshot, canPublish: b
       }
       await closeSuperseded(keepId)
     }
-    if (waiting) {
-      await refresh(waiting ? holdStatus(scope) : "Awaiting fresh code review")
+    if (waiting && !handoff.failure) {
+      await refresh(holdStatus(scope), true)
       return
     }
+  }
+  if (handoff.failure) {
+    // Keep previous findings visible and replies pending. No partial assessment,
+    // formal verdict, or thread resolution is published after a model failure.
+    const old = clearFailure(previous).replace(/\n<!-- review-replies-v1 [A-Za-z0-9+/=]+ -->$/, "")
+    const message = old
+      ? old.replace(/^Status: .*$/m, "Status: Review incomplete").replace(/^Current CI: .*$/m, "Current CI: " + input.ci)
+      : [heading, "", "Status: Review incomplete", "", "Current CI: " + input.ci].join("\n")
+    await publishSummary(message + failureBlock(input.sha, context.base, handoff.failure))
+    if (canPublish && !plan.cooldown) await notify(number, failureReason(handoff.failure))
+    return
   }
   const checked = new Set(review?.findings.map((f) => f.thread))
   const missing = data.outstanding.filter((o) => !checked.has(o.id))

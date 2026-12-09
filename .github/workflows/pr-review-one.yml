@@ -60,14 +60,6 @@ jobs:
           include-hidden-files: true
           if-no-files-found: error
           retention-days: 1
-      - name: Preserve failure diagnostic
-        if: failure()
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
-        with:
-          name: review-failure-${{ inputs.pr }}-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/review-failure/failure.json
-          if-no-files-found: ignore
-          retention-days: 1
   finish:
     needs: analyze
     if: needs.analyze.outputs.active == 'true'

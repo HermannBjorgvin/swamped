@@ -20,7 +20,7 @@ The [root action](action.yml) performs analysis and emits `active`. Its inputs a
 
 ## Development and first release
 
-Use Node 24. From `engine/`, run `npm ci --ignore-scripts`, `npm run typecheck` and `npm test`. Tests exercise selection, intake decisions, git source handling, stale reviews, and a full review lifecycle against simulated GitHub data.
+Use Node 24. From `engine/`, run `npm ci --ignore-scripts`, `npm run typecheck` and `npm test`. Tests exercise selection, SDK tool permissions and sanitized errors, Git source handling, and the actual LangGraph lifecycle against simulated GitHub data. See [the architecture](ARCHITECTURE.md) for graph nodes, model choices, recovery and candidate previews.
 
 For the first release, publish this repository as `HermannBjorgvin/swamped`, keep the release candidate’s commit SHA for the caller pin, and run the preview and one publish/reply cycle in a test repository. Verify a fork PR, the quiet timer and the no-permissions relay. Then tag that tested commit and publish the release. If listing the action in Marketplace, choose the Marketplace option when drafting the release and confirm the listing name and agreement in GitHub. Use the tested commit SHA for consumer rollouts. Revert the consumer switch commit to roll back.
 
