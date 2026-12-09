@@ -12,10 +12,33 @@ Feel free to use it or not or create a pull requests or fork it, not really thin
 
 ## When a PR lands
 
-![Intake flow: check the description and diff, settle feature and split decisions, then start code review.](assets/intake.png)
+```mermaid
+flowchart TD
+    PR["Pull request"] --> Intake["🐬 Read the description and diff"]
+    Intake --> Feature{"New feature from a contributor?"}
+    Feature -->|Yes| Ask["Ask the maintainer if they want it"]
+    Ask -->|Defer| Hold["Hold for a revised scope or decision"]
+    Ask -->|Approve| Scope
+    Feature -->|No| Scope{"Would a split help?"}
+    Scope -->|Yes| Author["Ask the author why the changes belong together"]
+    Author -->|Keep together| Review["Review the code"]
+    Author -->|Split| Revise["Wait for the revised PR"]
+    Scope -->|No| Review
+```
 
 ## When the review comes back
 
-![Review outcomes: request a fix, ask for evidence or a product decision, or recommend merging. Replies can trigger a follow-up review.](assets/review.png)
+```mermaid
+flowchart TD
+    Review["🐬 Check the code and earlier feedback"] --> Fix["Concrete defect → request changes"]
+    Review --> Evidence["Missing evidence → ask the author"]
+    Review --> Choice["Product decision → ask the maintainer"]
+    Review --> Ready["Looks good → recommend merging"]
+    Fix --> Reply["Reply on the PR when ready"]
+    Evidence --> Reply
+    Choice --> Reply
+    Reply --> Review
+    Ready --> Merge["Maintainer checks CI and decides whether to merge"]
+```
 
 [Set up Swamped on GitHub](SETUP.md) · [MIT license](LICENSE)
