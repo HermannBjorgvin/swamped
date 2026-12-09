@@ -2,9 +2,13 @@
 
 ![Swamped — pull request triage for solo maintainers](assets/banner.svg)
 
-I built Swamped for [Clawdmeter](https://github.com/HermannBjorgvin/Clawdmeter) when pull requests started landing faster than I could review them. With AI, someone can send a week’s worth of changes in an afternoon. I was spending my evenings figuring out what a PR actually did, whether I wanted it, and how to ask the author to split it.
+Swamped is the workflow I created for my open source project once I was swamped with the number of pull requests I was getting.
 
-Swamped runs on GitHub Actions using my Claude Code setup token. It reads the description against the diff and brings me the questions that need a maintainer. Sometimes a messy description hides a good fix. Sometimes it’s a slop grenade. I want to make that call before spending a full review on it.
+It solved for me the problem of accepting and reviewing pull requests, nit picking the pull requests descriptions, asking authors to split pull requests, and being discerning about not reviewing slop grenades.
+
+I guess it's similar to Code Rabbit but uses my Claude setup token and built with solo open source maintainers in mind in the age of AI pacing where if you can't keep up you'll feel like you're drowning.
+
+Feel free to use it or not or create a pull requests or fork it, not really thinking about it for others but wanted to allow anyone to use it if they felt it was useful in their case.
 
 ## When a PR lands
 
@@ -35,4 +39,4 @@ flowchart TD
     Ready --> Merge["Maintainer checks CI and decides whether to merge"]
 ```
 
-I made this for my own queue. If it helps with yours, [set it up on a project](SETUP.md), fork it, or send a PR. You’ll need your own Claude Code setup token.
+[Set up Swamped on GitHub](SETUP.md) · [MIT license](LICENSE)
