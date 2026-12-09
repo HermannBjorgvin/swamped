@@ -2,9 +2,11 @@
 
 1. Copy both files from [examples](examples) into your repository's `.github/workflows/`. Keep the relay filename and workflow name as supplied. Replace `RELEASE_SHA` in the assistant workflow with the full published release commit.
 2. Add a repository Actions secret named `CLAUDE_CODE_OAUTH_TOKEN` with your Claude Code setup token. Model calls consume that account's usage. For an organization repository, set the repository variable `SWAMPED_MAINTAINER` to the GitHub login of the person who makes feature decisions. Personal repositories default to the owner.
-3. Create the repository environment `pr-review-quiet` with a **5 minute wait timer** and no reviewer or custom protection gates. Permit the caller workflow to run its GitHub-hosted jobs and grant the token permissions declared in the example. Optionally enable **Allow GitHub Actions to create and approve pull requests** for formal approval reviews.
-4. On the default branch, open **Actions → PR review assistant → Run workflow**. Pick a PR number and **preview**. Inspect the job logs. Choose **publish** on a test PR to check the resulting comments.
-5. Choose how to start intake:
+3. Create the repository environment `pr-review-quiet` with a **5 minute wait timer** and no reviewer or custom protection gates. Permit the caller workflow to run its GitHub-hosted jobs and grant the token permissions declared in the example.
+4. For a public repository, configure an active **Actions event policy** for `.github/workflows/pr-review-assistant.yml` allowing `pull_request_target`, `issue_comment`, `workflow_run` and `workflow_dispatch`. GitHub's default public-repository policy can block `pull_request_target` before any job starts. Opening a PR and pushing to its branch use that event; a successful manual preview does not test this policy. See [the scoped CLI example below](#allow-the-caller-events).
+5. To let Swamped submit formal **Approve** reviews, open **Settings → Actions → General → Workflow permissions** and enable **Allow GitHub Actions to create and approve pull requests**. Keep the default token permissions read-only; Swamped declares its job permissions. With approvals disabled, Swamped still reviews and mentions the maintainer, but posts its merge recommendation as a comment review. This setting does not enable automatic merging.
+6. On the default branch, open **Actions → PR review assistant → Run workflow**. Pick a PR number and **preview**. Inspect the job logs. Choose **publish** on a test PR to check the resulting comments.
+7. Choose how to start intake:
 
    - **On demand (default).** Post “Please review this PR” as a standalone maintainer comment. Swamped runs intake and follows replies, pushes, and configured CI events on that PR. The request comment is the opt-in record. To stop following a PR in this mode, delete or edit away its review requests. A manual Actions preview or publish alone is one run.
    - **Selected PRs.** Set `SWAMPED_AUTO_REVIEW_PRS` to a comma-separated list of PR numbers to handle their pushes and conversations automatically.
@@ -17,6 +19,34 @@ To leave an existing backlog alone, set `SWAMPED_EXCLUDE_PRS_OPENED_BEFORE` in t
 Both the date cutoff and `excluded_prs` (a list of PR numbers) apply to automatic events, comment requests, and manual preview or publish. The optional `resolve_legacy_claude_threads` input allows resolving verified older Claude bot threads. See the [callable workflow](.github/workflows/intake.yml) for the complete interface.
 
 The [root action](action.yml) performs analysis and emits `active`. Its inputs are `pr`, `claude_token` and optionally `trigger`. On an active run it writes `.swamped/.review/handoff.json` for the publisher. The [installation example](examples/pr-review-assistant.yml) calls the reusable workflow so permissions, concurrency, quiet period, and publication work together. For direct action use, supply a clean trusted default-branch workspace on Ubuntu, a read-only job token, and the same timeout as the analysis job. The source fetch supports public GitHub.com repos.
+
+## Allow the caller events
+
+For a repository without an applicable event policy, run this once with an administrator's GitHub CLI login. If a policy already applies, update it instead; organization or enterprise restrictions may require an administrator at that level.
+
+```sh
+swamped_repo=OWNER/REPO
+gh api --method POST "repos/$swamped_repo/actions/policies" --input - <<'JSON'
+{
+  "name": "Swamped PR review events",
+  "enforcement": "active",
+  "conditions": {
+    "workflow_path": {
+      "include": [".github/workflows/pr-review-assistant.yml"],
+      "exclude": []
+    }
+  },
+  "rules": [{
+    "type": "restrict_action_events",
+    "parameters": {
+      "allowed_events": ["pull_request_target", "issue_comment", "workflow_run", "workflow_dispatch"]
+    }
+  }]
+}
+JSON
+```
+
+Use your caller's actual filename if you renamed it. This policy targets only that workflow, leaving other workflows' event policies alone. Swamped runs trusted workflow code and reads contributor source without executing it; keep that boundary when customizing the caller. See [GitHub's event-policy guidance](https://docs.github.com/en/actions/reference/security/securely-using-pull_request_target#default-policy-for-pull_request_target) and [policy API](https://docs.github.com/en/rest/actions/policies#create-a-repository-actions-policy).
 
 ## Development and first release
 
