@@ -17,7 +17,7 @@ export function resolvableThreads(snapshot: Snapshot, review: Assessment) {
     if (actor?.__typename !== "Bot") return false
     const login = actor.login.replace(/\[bot\]$/, "")
     const own = login === "github-actions" && root.pullRequestReview?.body.startsWith(verdictHeading + "\n")
-    const legacy = process.env.LEGACY_CLAUDE_THREADS === "true" && login === "claude"
+    const legacy = process.env.RESOLVE_LEGACY_CLAUDE_THREADS === "true" && login === "claude"
     if (!own && !legacy) return false
     const findings = review.findings.filter(f => f.thread === thread.id)
     return findings.length > 0 && findings.every(f => f.status === "fixed" || f.status === "justified")

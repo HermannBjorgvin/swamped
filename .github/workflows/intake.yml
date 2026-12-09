@@ -2,22 +2,24 @@ name: Swamped
 on:
   workflow_call:
     inputs:
-      auto_review: { type: boolean, default: false }
-      pilot_prs: { type: string, default: '' }
+      auto_review_all_prs: { type: boolean, default: false }
+      auto_review_prs: { type: string, default: '' }
       excluded_prs: { type: string, default: '' }
       maintainer: { type: string, default: '' }
-      legacy_claude_threads: { type: boolean, default: false }
+      resolve_legacy_claude_threads: { type: boolean, default: false }
     secrets:
       claude_token: { required: true }
 permissions: {}
 env:
   EXCLUDED_PRS: ${{ inputs.excluded_prs }}
   PR_MAINTAINER: ${{ inputs.maintainer }}
-  LEGACY_CLAUDE_THREADS: ${{ inputs.legacy_claude_threads }}
+  RESOLVE_LEGACY_CLAUDE_THREADS: ${{ inputs.resolve_legacy_claude_threads }}
 jobs:
   select:
     if: >-
-      (github.event_name == 'workflow_dispatch' || inputs.auto_review || inputs.pilot_prs != '') &&
+      (github.event_name == 'workflow_dispatch' || inputs.auto_review_all_prs || inputs.auto_review_prs != '' ||
+        (github.event_name == 'issue_comment' && github.event.sender.login == (inputs.maintainer || github.repository_owner) &&
+          github.event.comment.user.login == github.event.sender.login)) &&
       (github.event_name != 'workflow_dispatch' || github.ref_name == github.event.repository.default_branch) &&
       (github.event_name != 'issue_comment' || (github.event.issue.pull_request && github.event.comment.user.type != 'Bot'))
     runs-on: ubuntu-latest
@@ -35,8 +37,8 @@ jobs:
       - id: select
         working-directory: .swamped
         env:
-          AUTO_REVIEW: ${{ inputs.auto_review && 'true' || 'false' }}
-          PILOT_PRS: ${{ inputs.pilot_prs }}
+          AUTO_REVIEW_ALL_PRS: ${{ inputs.auto_review_all_prs && 'true' || 'false' }}
+          AUTO_REVIEW_PRS: ${{ inputs.auto_review_prs }}
           GH_TOKEN: ${{ github.token }}
         run: node select.ts
       - name: Verify quiet-period configuration
@@ -75,7 +77,7 @@ jobs:
     with:
       excluded_prs: ${{ inputs.excluded_prs }}
       maintainer: ${{ inputs.maintainer }}
-      legacy_claude_threads: ${{ inputs.legacy_claude_threads }}
+      resolve_legacy_claude_threads: ${{ inputs.resolve_legacy_claude_threads }}
       pr: ${{ fromJSON(needs.select.outputs.pr) }}
       trigger: ${{ needs.select.outputs.trigger }}
       publish: ${{ fromJSON(needs.select.outputs.publish) }}

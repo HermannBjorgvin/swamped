@@ -5,9 +5,9 @@ import type { Snapshot } from "./freshness.ts"
 import type { Assessment } from "./verdict.ts"
 
 test("only verified fixes in our own or explicitly enabled legacy Claude bot threads are resolved", t => {
-  const original = process.env.LEGACY_CLAUDE_THREADS
-  t.after(() => { if (original === undefined) delete process.env.LEGACY_CLAUDE_THREADS; else process.env.LEGACY_CLAUDE_THREADS = original })
-  process.env.LEGACY_CLAUDE_THREADS = "true"
+  const original = process.env.RESOLVE_LEGACY_CLAUDE_THREADS
+  t.after(() => { if (original === undefined) delete process.env.RESOLVE_LEGACY_CLAUDE_THREADS; else process.env.RESOLVE_LEGACY_CLAUDE_THREADS = original })
+  process.env.RESOLVE_LEGACY_CLAUDE_THREADS = "true"
   const thread = (id: string, login: string, type = "Bot", body = "Widget code review\nChanges requested.") => ({
     id, isResolved: false, isOutdated: false,
     comments: { pageInfo: { hasNextPage: false, endCursor: null }, nodes: [{ id, fullDatabaseId: "1", body: "Issue", path: "file", line: 1,
@@ -22,6 +22,6 @@ test("only verified fixes in our own or explicitly enabled legacy Claude bot thr
   ] }
   assert.deepEqual(resolvableThreads(snapshot, review), ["own", "legacy"])
   assert.deepEqual(resolvableThreads(snapshot, { ...review, complete: false }), [])
-  delete process.env.LEGACY_CLAUDE_THREADS
+  delete process.env.RESOLVE_LEGACY_CLAUDE_THREADS
   assert.deepEqual(resolvableThreads(snapshot, review), ["own"])
 })

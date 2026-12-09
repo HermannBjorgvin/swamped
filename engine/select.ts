@@ -1,6 +1,6 @@
 import { appendFile, readFile } from "node:fs/promises"
-import { api, target } from "./github.ts"
-import { excluded, inPilot, type Trigger } from "./policy.ts"
+import { api, maintainer, target } from "./github.ts"
+import { asksForReview, excluded, prInList, type Trigger } from "./policy.ts"
 
 const e = JSON.parse(await readFile(process.env.GITHUB_EVENT_PATH!, "utf8"))
 let numbers: number[] = []
@@ -75,8 +75,16 @@ if (!numbers.every((n) => Number.isSafeInteger(n) && n > 0) || !/^\d+$/.test(com
 numbers = [...new Set(numbers)]
 if (numbers.length > 1) throw Error("Workflow run matches multiple PRs; dispatch a review for one PR explicitly")
 numbers = numbers.filter(n => !excluded(n))
-if (event !== "workflow_dispatch" && process.env.AUTO_REVIEW !== "true")
-  numbers = numbers.filter((n) => inPilot(n, process.env.PILOT_PRS || ""))
+if (numbers.length && event !== "workflow_dispatch" && process.env.AUTO_REVIEW_ALL_PRS !== "true" &&
+    !prInList(numbers[0], process.env.AUTO_REVIEW_PRS || "")) {
+  const owner = maintainer.toLowerCase()
+  if (event === "issue_comment" && e.sender?.type === "User" && e.sender.login.toLowerCase() === owner &&
+      e.comment.user.type === "User" && e.comment.user.login.toLowerCase() === owner && asksForReview(e.comment.body)) {
+    trigger = "review"
+  } else {
+    numbers = []
+  }
+}
 await appendFile(
   process.env.GITHUB_OUTPUT!,
   `pr=${numbers[0] ?? ""}\ntrigger=${trigger}\nkind=${kind}\ncommentId=${commentId}\npublish=${publish}\nwait=${wait}\n`,

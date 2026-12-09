@@ -4,7 +4,7 @@ on:
     inputs:
       excluded_prs: { type: string, default: '' }
       maintainer: { type: string, default: '' }
-      legacy_claude_threads: { type: boolean, default: false }
+      resolve_legacy_claude_threads: { type: boolean, default: false }
       pr: { required: true, type: number }
       trigger: { required: true, type: string }
       publish: { required: true, type: boolean }
@@ -18,7 +18,7 @@ concurrency:
 env:
   EXCLUDED_PRS: ${{ inputs.excluded_prs }}
   PR_MAINTAINER: ${{ inputs.maintainer }}
-  LEGACY_CLAUDE_THREADS: ${{ inputs.legacy_claude_threads }}
+  RESOLVE_LEGACY_CLAUDE_THREADS: ${{ inputs.resolve_legacy_claude_threads }}
   REVIEW_TRIGGER: ${{ inputs.trigger }}
   PR_NUMBER: ${{ inputs.pr }}
 jobs:

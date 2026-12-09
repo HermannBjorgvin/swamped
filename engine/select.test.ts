@@ -8,7 +8,7 @@ import { api } from "./github.ts"
 test("selects exactly one eligible PR from manual, PR, comment and relay events", async (t) => {
   const directory = await mkdtemp(join(tmpdir(), "review-select-"))
   t.after(() => rm(directory, { recursive: true, force: true }))
-  const keys = ["GITHUB_EVENT_PATH", "GITHUB_OUTPUT", "GITHUB_EVENT_NAME", "AUTO_REVIEW", "PILOT_PRS", "EXCLUDED_PRS"] as const
+  const keys = ["GITHUB_EVENT_PATH", "GITHUB_OUTPUT", "GITHUB_EVENT_NAME", "AUTO_REVIEW_ALL_PRS", "AUTO_REVIEW_PRS", "EXCLUDED_PRS"] as const
   const prior = Object.fromEntries(keys.map(key => [key, process.env[key]]))
   t.after(() => {
     for (const key of keys) {
@@ -18,8 +18,8 @@ test("selects exactly one eligible PR from manual, PR, comment and relay events"
   })
   process.env.GITHUB_EVENT_PATH = join(directory, "event.json")
   process.env.GITHUB_OUTPUT = join(directory, "outputs")
-  process.env.AUTO_REVIEW = "false"
-  process.env.PILOT_PRS = "307"
+  process.env.AUTO_REVIEW_ALL_PRS = "false"
+  process.env.AUTO_REVIEW_PRS = "307"
   process.env.EXCLUDED_PRS = "136,191,242"
   let lookups = 0
   let matching = [{ number: 307, head: { sha: "head" } }]
@@ -59,7 +59,31 @@ test("selects exactly one eligible PR from manual, PR, comment and relay events"
   assert.equal((await pr(307)).pr, "307")
   assert.equal((await pr(307, "synchronize")).trigger, "sync")
   assert.equal((await pr(307, "review_requested")).trigger, "review")
-  process.env.AUTO_REVIEW = "true"
+  const maintainer = { type: "User", login: "Review-Owner" }
+  const contributor = { type: "User", login: "contributor" }
+  const request = (body: string, user = maintainer, sender = user, number = 278, action = "created") =>
+    select("issue_comment", { action, sender, issue: { number, pull_request: {} }, comment: { id: 1, body, user } })
+  process.env.AUTO_REVIEW_PRS = ""
+  for (const body of ["Please review this PR.", "Could you review this?", "Swamped, please review this again!",
+    "Can I get a review?", "Posted by an agent with input from me\n\nPlease run another review."]) {
+    const selected = await request(body)
+    assert.equal(selected.pr, "278")
+    assert.equal(selected.trigger, "review")
+    assert.equal(selected.publish, "true")
+  }
+  assert.equal((await request("Please review", maintainer, maintainer, 278, "edited")).pr, "278")
+  for (const body of ["Thanks!", "Please don't review this.", "> Please review this.", "`Please review`",
+    "They said please review.", "Please review after I fix the tests."]) {
+    assert.equal((await request(body)).pr, "")
+  }
+  assert.equal((await request("Please review", contributor)).pr, "")
+  assert.equal((await request("Please review", maintainer, contributor, 278, "edited")).pr, "")
+  assert.equal((await request("Please review", contributor, maintainer, 278, "edited")).pr, "")
+  assert.equal((await request("Please review", { ...maintainer, type: "Bot" })).pr, "")
+  assert.equal((await request("Please review", maintainer, maintainer, 136)).pr, "")
+  assert.equal((await pr(278, "synchronize")).pr, "")
+  process.env.AUTO_REVIEW_PRS = "307"
+  process.env.AUTO_REVIEW_ALL_PRS = "true"
   assert.equal((await pr(278)).pr, "278")
   for (const number of [136, 191, 242]) {
     assert.equal((await pr(number)).pr, "")

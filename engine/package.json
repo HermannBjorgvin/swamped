@@ -7,7 +7,7 @@
   },
   "scripts": {
     "review-pr": "node run.ts",
-    "test": "GITHUB_REPOSITORY=example-org/Widget PR_MAINTAINER=review-owner LEGACY_CLAUDE_THREADS=true node --test *.test.ts",
+    "test": "GITHUB_REPOSITORY=example-org/Widget PR_MAINTAINER=review-owner RESOLVE_LEGACY_CLAUDE_THREADS=true node --test *.test.ts",
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {

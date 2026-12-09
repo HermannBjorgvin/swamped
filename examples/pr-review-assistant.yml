@@ -36,8 +36,8 @@ jobs:
       statuses: read
     uses: HermannBjorgvin/swamped/.github/workflows/intake.yml@RELEASE_SHA
     with:
-      auto_review: ${{ vars.SWAMPED_ENABLED == 'true' }}
-      pilot_prs: ${{ vars.SWAMPED_PILOT_PRS }}
+      auto_review_all_prs: ${{ vars.SWAMPED_AUTO_REVIEW_ALL_PRS == 'true' }}
+      auto_review_prs: ${{ vars.SWAMPED_AUTO_REVIEW_PRS }}
       maintainer: ${{ vars.SWAMPED_MAINTAINER }}
     secrets:
       claude_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
