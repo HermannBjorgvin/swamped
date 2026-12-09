@@ -5,11 +5,14 @@ import { test } from "node:test"
 import assert from "node:assert/strict"
 import { api, snapshot } from "./github.ts"
 import { source } from "./source.ts"
-import { prepare, prepareValidation, seal, load, type Plan, type Handoff } from "./runtime.ts"
+import { load, type Plan, type Handoff } from "./runtime.ts"
 import { readCursor, unhandled, type Reply } from "./replies.ts"
 import { isIntakeComment, type ReplyDecision } from "./intake.ts"
 import type { Assessment } from "./verdict.ts"
 import type { Trigger } from "./policy.ts"
+import { graph } from "./graph.ts"
+import { failureBlock, readFailure, type Failure, type ModelStage } from "./failure.ts"
+import { claude, ModelFailure } from "./claude.ts"
 import { notify } from "./notify.ts"
 
 test("review lifecycle against simulated GitHub, without models or external writes", async t => {
@@ -135,34 +138,46 @@ test("review lifecycle against simulated GitHub, without models or external writ
   const summary = () => comments.find(c => c.body.startsWith("## Widget PR review"))!
   const intake = () => comments.filter(c => isIntakeComment(c.body)).at(-1)!
   async function cycle(options: {
-    trigger?: Trigger; answers?: (reply: Reply) => ReplyDecision; scope?: unknown; preview?: boolean;
+    failure?: Failure; invalidStage?: ModelStage; trigger?: Trigger; answers?: (reply: Reply) => ReplyDecision; scope?: unknown; preview?: boolean;
     assessment?: (plan: Plan) => Assessment; during?: () => void; late?: (reply: Reply) => ReplyDecision; afterSeal?: () => void
   } = {}) {
     await writeFile(process.env.GITHUB_OUTPUT!, "")
     process.env.GITHUB_RUN_ID = String(++attempt)
-    await prepare(307, options.trigger || "review")
-    const plan = await load<Plan>(".review/plan.json")
-    process.env.REPLY_JSON = JSON.stringify({ replies: plan.pendingReplies.map(r => ({ id: r.id, ...(options.answers?.(r) || progress) })) })
-    await import(`./normalize.ts?${++attempt}`)
-    const normalized = await outputs()
-    if (normalized.review === "true") {
-      process.env.INTAKE_JSON = JSON.stringify(options.scope || proposal)
-      await import(`./gate.ts?${++attempt}`)
+    let plan: Plan
+    let normalized = { review: "false" }
+    const calls: ModelStage[] = []
+    const mock = t.mock.method(claude, "run", async (stage: ModelStage) => {
+      calls.push(stage)
+      if (options.failure?.stage === stage) throw new ModelFailure(options.failure)
+      if (options.invalidStage === stage) return { invalid: true }
+      plan = await load<Plan>(".review/plan.json")
+      if (stage === "triage") return { replies: plan.pendingReplies.map(r => ({ id: r.id, ...(options.answers?.(r) || progress) })) }
+      if (stage === "intake") return options.scope || proposal
+      if (stage === "late") {
+        const late = await load<{ replies: Reply[] }>(".review/late-replies.json")
+        return { replies: late.replies.map(r => ({ id: r.id, ...(options.late?.(r) || progress) })) }
+      }
+      return options.assessment?.(plan) || {
+        complete: true, summary: "Verified the repair.",
+        findings: plan.snapshot.input.threads.map(thread => ({ thread, status: "verified", detail: "Concern verified.", path: "", line: 0 })),
+      }
+    })
+    // Change live GitHub after the initial snapshot to exercise late validation.
+    let fired = false
+    for await (const event of await graph.stream(
+      { number: 307, trigger: options.trigger || "review" }, { streamMode: "updates" })) {
+      if (!fired && event.load) {
+        fired = true
+        options.during?.()
+      }
+      if (event.choose_work) normalized = { review: String(event.choose_work.reviewNeeded) }
     }
-    const gate = await outputs()
-    process.env.REVIEW_JSON = gate.review === "true" ? JSON.stringify(options.assessment?.(plan) || {
-      complete: true, summary: "Verified the repair.",
-      findings: plan.snapshot.input.threads.map(thread => ({ thread, status: "verified", detail: "Concern verified.", path: "", line: 0 })),
-    }) : ""
-    options.during?.()
-    await prepareValidation(307)
-    const late = await load<{ replies: Reply[] }>(".review/late-replies.json")
-    process.env.LATE_JSON = JSON.stringify({ replies: late.replies.map(r => ({ id: r.id, ...(options.late?.(r) || progress) })) })
-    await seal()
+    mock.mock.restore()
+    plan = await load<Plan>(".review/plan.json")
     options.afterSeal?.()
     process.env.REVIEW_STAGE = options.preview ? "report" : "publish"
     await import(`./run.ts?${++attempt}`)
-    return { plan, normalized, handoff: await load<Handoff>(".review/handoff.json") }
+    return { plan, normalized, calls, handoff: await load<Handoff>(".review/handoff.json") }
   }
   const reset = () => {
     comments.length = reviews.length = threads.length = 0
@@ -417,32 +432,114 @@ test("review lifecycle against simulated GitHub, without models or external writ
     await cycle({ trigger: "comment", answers: () => ({ ...request, split: "keep" }) })
     assert.equal(reviews.at(-1)?.state, "APPROVED")
   })
-  await t.test("failure notification uses diagnostics, deduplicates, and survives missing or malformed artifacts", async () => {
+  await t.test("model errors persist intake and pending replies without publishing partial verdicts", async () => {
+    reset()
+    const scope = { feature: { decision: "ask", question: "Want notifications?" }, split: { decision: "proceed" } }
+    await cycle({ scope })
+    add("Approved.", owner)
+    const failure: Failure = { version: 1, stage: "claude", category: "rate_limit", status: 429,
+      resetAt: new Date(Date.now() + 3600_000).toISOString() }
+    await cycle({ trigger: "comment", answers: () => ({ ...request, feature: "accept" }), failure })
+    assert.equal(reviews.length, 0)
+    assert.match(summary().body, /Status: Review incomplete/)
+    assert.equal(readFailure(summary().body)?.failure.category, "rate_limit")
+    assert.equal((await snapshot(307)).context.priorIntake?.featureDecision, "accepted")
+    assert.equal((await snapshot(307)).context.priorIntake?.reviewDue, true)
+    assert.equal(unhandled((await snapshot(307)).replies, readCursor(summary().body)).length, 1)
+    assert.match(comments.at(-1)!.body, /@review-owner/)
+    assert.match(comments.at(-1)!.body, /Claude reported a rate limit/)
+    const count = comments.length
+    const cooling = await cycle({ trigger: "comment" })
+    assert.deepEqual(cooling.calls, [])
+    assert.equal(comments.length, count)
+    assert.match(summary().body, /Status: Review incomplete/)
+    const expired = { ...failure, resetAt: new Date(Date.now() - 1000).toISOString() }
+    summary().body = summary().body.replace(/\n<!-- swamped-error -->[\s\S]*?<!-- \/swamped-error -->/,
+      failureBlock(head, base, expired))
+    const retried = await cycle({ trigger: "ci", answers: () => ({ ...request, feature: "accept" }) })
+    assert.deepEqual(retried.calls, ["triage", "claude"])
+    assert.equal(reviews.at(-1)?.state, "APPROVED")
+    assert.equal(readFailure(summary().body), undefined)
+    assert.equal((await snapshot(307)).context.priorIntake?.reviewDue, false)
+  })
+  for (const stage of ["triage", "intake", "claude", "late"] as const) {
+    await t.test(`${stage} invalid output is a recoverable failure, not an approval`, async () => {
+      reset()
+      if (stage === "triage") add("Please review.")
+      const before = writes
+      const failed = await cycle({ invalidStage: stage, preview: true,
+        during: stage === "late" ? () => add("A new concern.") : undefined })
+      assert.equal(writes, before)
+      assert.equal(failed.handoff.failure?.category, "invalid_output")
+      assert.equal(failed.handoff.failure?.stage, stage)
+      assert.equal(reviews.length, 0)
+    })
+  }
+  await t.test("a failed follow-up retains old findings and cannot restore a merge status on CI", async () => {
+    reset()
+    await cycle()
+    await cycle({ failure: { version: 1, stage: "claude", category: "authentication" } })
+    assert.equal(reviews.length, 1)
+    await cycle({ trigger: "ci" })
+    assert.match(summary().body, /Status: Review incomplete/)
+    assert.equal(reviews.length, 1)
+    head = "c".repeat(40)
+    await cycle({ trigger: "sync" })
+    await cycle({ trigger: "ci" })
+    assert.match(summary().body, /Status: Review incomplete/)
+    assert.equal(readFailure(summary().body)?.failure.category, "authentication")
+    add("Please review again.", owner)
+    await cycle({ trigger: "comment", answers: () => request })
+    assert.match(summary().body, /Status: Recommend merge/)
+    assert.equal(readFailure(summary().body), undefined)
+  })
+  await t.test("retry ending at an intake gate clears failure and stops quota-driven retries", async () => {
+    reset()
+    await cycle({ failure: { version: 1, stage: "intake", category: "rate_limit", status: 429,
+      resetAt: new Date(Date.now() - 1000).toISOString() } })
+    const scope = { feature: { decision: "ask", question: "Want notifications?" }, split: { decision: "proceed" } }
+    await cycle({ trigger: "ci", scope })
+    assert.equal(readFailure(summary().body), undefined)
+    assert.match(summary().body, /Status: Waiting for a maintainer feature decision/)
+    assert.doesNotMatch(summary().body, /Well, this is embarrassing/)
+    const idle = await cycle({ trigger: "ci" })
+    assert.deepEqual(idle.calls, [])
+    assert.equal(reviews.length, 0)
+  })
+  await t.test("closed/draft and missing-input snapshots make no model calls", async () => {
+    reset()
+    draft = true
+    const noCall = t.mock.method(claude, "run", async () => { throw Error("Unexpected model call") })
+    try {
+      await graph.invoke({ number: 307, trigger: "review" })
+      assert.equal(noCall.mock.callCount(), 0)
+      assert.equal((await outputs()).active, "false")
+      await assert.rejects(readFile(".review/handoff.json"))
+      draft = false
+      delete process.env.GH_TOKEN
+      const incomplete = await graph.invoke({ number: 307, trigger: "review" })
+      assert.ok(incomplete.plan.snapshot.input.gaps.length)
+      assert.equal(noCall.mock.callCount(), 0)
+    } finally {
+      process.env.GH_TOKEN = "fixture"
+      draft = false
+      noCall.mock.restore()
+    }
+  })
+  await t.test("infrastructure notification is safe and deduplicates within a run", async () => {
     reset()
     process.env.PR_NUMBER = "307"
-    process.env.RUNNER_TEMP = scratch
-    const directory = join(scratch, "review-failure")
-    await mkdir(directory)
-    const path = join(directory, "failure.json")
-    for (const diagnostic of [
-      JSON.stringify({ version: 1, stage: "intake", category: "rate_limit", status: 429 }),
-      "private-content", "",
-    ]) {
-      process.env.GITHUB_RUN_ID = String(++attempt)
-      if (diagnostic) await writeFile(path, diagnostic)
-      else await rm(path, { force: true })
-      await import(`./notify-run.ts?${++attempt}`)
-      const posted = comments.at(-1)!
-      assert.match(posted.body, /@review-owner/)
-      assert.match(posted.body, /Well, this is embarrassing/)
-      assert.match(posted.body, /Please review again/)
-      assert.match(posted.body, /Workflow run/)
-      assert.doesNotMatch(posted.body, /private-content/)
-      assert.match(posted.body, diagnostic.startsWith("{") ? /Claude reported a rate limit/ : /no specific cause could be confirmed/)
-      const count = comments.length
-      await import(`./notify-run.ts?${++attempt}`)
-      assert.equal(comments.length, count)
-    }
+    process.env.GITHUB_RUN_ID = String(++attempt)
+    await import(`./notify-run.ts?${++attempt}`)
+    const posted = comments.at(-1)!
+    assert.match(posted.body, /@review-owner/)
+    assert.match(posted.body, /Well, this is embarrassing/)
+    assert.match(posted.body, /Please review again/)
+    assert.match(posted.body, /Workflow run/)
+    assert.match(posted.body, /no specific cause could be confirmed/)
+    const count = comments.length
+    await import(`./notify-run.ts?${++attempt}`)
+    assert.equal(comments.length, count)
     assert.equal(reviews.length, 0)
   })
 })

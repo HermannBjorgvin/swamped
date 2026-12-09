@@ -23,17 +23,21 @@ export function classifyFailure(stage: ModelStage, messages: unknown, now = Date
   const events = messages.map(record)
   const result = events.findLast(event => event.type === "result")
   if (!result || result.is_error !== true) return failure
+  const error = events.findLast(event => event.type === "assistant")?.error
   const status = result.api_error_status
   if (typeof status === "number" && Number.isInteger(status) && status >= 100 && status <= 599) failure.status = status
   if (status === 401 || status === 403) return { ...failure, category: "authentication" }
   if (failure.status && failure.status >= 500) return { ...failure, category: "service" }
   if (result.subtype === "error_max_turns") return { ...failure, category: "turn_limit" }
   if (result.subtype === "error_max_structured_output_retries") return { ...failure, category: "invalid_output" }
+  if (failure.status === undefined && (error === "authentication_failed" || error === "oauth_org_not_allowed" || error === "cloud_credential_error"))
+    return { ...failure, category: "authentication" }
+  if (failure.status === undefined && (error === "server_error" || error === "overloaded")) return { ...failure, category: "service" }
   // Earlier quota telemetry must not override a different terminal HTTP error.
   if (failure.status !== undefined && failure.status !== 429) return failure
 
   const limit = record(events.findLast(event => event.type === "rate_limit_event")?.rate_limit_info)
-  if (status !== 429 && limit.status !== "rejected") return failure
+  if (status !== 429 && error !== "rate_limit" && limit.status !== "rejected") return failure
   failure.category = "rate_limit"
   // A timestamp on an allowed/warning event may describe an unrelated window.
   // Missing, stale or implausible reset times remain unknown; never guess from prose.
@@ -69,10 +73,28 @@ export function failureReason(failure?: Failure): string {
       reason = "Claude reached the configured turn limit before completing the review. The maintainer needs to check the failed step before retrying."
       break
     case "invalid_output":
-      reason = "Claude could not produce the required structured response within its retry limit. The maintainer needs to check the failed step before retrying."
+      reason = "Claude did not return a valid structured response. The maintainer needs to check the failed step before retrying."
       break
     default:
       reason = "The workflow could not complete analysis or publication, and no specific cause could be confirmed. Please check the failed step in the linked run."
   }
   return `${intro}${where}\n\n${reason}\n\nNo automatic retry has been started.`
 }
+
+const savedFailure = z.object({
+  head: z.string().regex(/^[a-f0-9]{40}$/), base: z.string().regex(/^[a-f0-9]{40}$/), failure: failureSchema,
+}).strict()
+const failureMarker = /\n<!-- swamped-failure-v1 ([A-Za-z0-9+/=]+) -->\n<!-- \/swamped-error -->(?:\n<!-- review-replies-v1 [A-Za-z0-9+/=]+ -->)?$/
+// Caller supplies only the authenticated bot summary, never contributor comments.
+export function readFailure(body: string): z.infer<typeof savedFailure> | undefined {
+  const match = failureMarker.exec(body)
+  if (!match || match[1].length > 4096) return undefined
+  try { return savedFailure.parse(JSON.parse(Buffer.from(match[1], "base64").toString("utf8"))) }
+  catch { return undefined }
+}
+export function failureBlock(head: string, base: string, failure: Failure) {
+  const state = savedFailure.parse({ head, base, failure })
+  return "\n<!-- swamped-error -->\n\n" + failureReason(failure) +
+    "\n<!-- swamped-failure-v1 " + Buffer.from(JSON.stringify(state)).toString("base64") + " -->\n<!-- /swamped-error -->"
+}
+export const clearFailure = (body: string) => body.replace(/\n<!-- swamped-error -->\n\n[^<]*\n<!-- swamped-failure-v1 [A-Za-z0-9+/=]+ -->\n<!-- \/swamped-error -->(?=\n<!-- review-replies-v1 [A-Za-z0-9+/=]+ -->$|$)/, "")

@@ -41,4 +41,4 @@ flowchart TD
     Ready --> Merge["Maintainer checks CI and decides whether to merge"]
 ```
 
-[Set up Swamped on GitHub](SETUP.md) · [MIT license](LICENSE)
+[Set up Swamped on GitHub](SETUP.md) · [Architecture](ARCHITECTURE.md) · [MIT license](LICENSE)

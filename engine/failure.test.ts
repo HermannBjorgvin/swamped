@@ -1,11 +1,6 @@
 import { test } from "node:test"
 import assert from "node:assert/strict"
-import { mkdtemp, readFile, writeFile, rm, access } from "node:fs/promises"
-import { tmpdir } from "node:os"
-import { join } from "node:path"
-import { spawnSync } from "node:child_process"
-import { fileURLToPath } from "node:url"
-import { classifyFailure, failureReason, failureSchema } from "./failure.ts"
+import { classifyFailure, failureReason, failureSchema, failureBlock, readFailure, clearFailure } from "./failure.ts"
 
 const now = Date.parse("2026-12-07T20:00:00Z")
 const result = (fields: Record<string, unknown> = {}) => ({ type: "result", subtype: "success", is_error: true, ...fields })
@@ -73,35 +68,13 @@ test("comments explain limits without assuming a subscription cap or promising a
   assert.equal(failureSchema.safeParse({ ...classify([]), rawMessage: "private-content" }).success, false)
 })
 
-test("collector consumes successful logs, captures failed logs and handles missing/corrupt files", async t => {
-  const scratch = await mkdtemp(join(tmpdir(), "review-failure-"))
-  t.after(() => rm(scratch, { recursive: true, force: true }))
-  const execution = join(scratch, "execution.json")
-  const diagnostic = join(scratch, "review-failure", "failure.json")
-  const script = fileURLToPath(new URL("./capture-failure.ts", import.meta.url))
-  const run = (outcome: string, path = execution) => {
-    const child = spawnSync(process.execPath, [script], {
-      env: { ...process.env, MODEL_STAGE: "intake", MODEL_OUTCOME: outcome, EXECUTION_FILE: path, RUNNER_TEMP: scratch },
-      encoding: "utf8",
-    })
-    assert.equal(child.status, 0, child.stderr)
-    assert.doesNotMatch(child.stdout + child.stderr, /private-content/)
-  }
-  await writeFile(execution, JSON.stringify([result({ is_error: false, result: "private-content" })]))
-  run("success")
-  await assert.rejects(access(execution))
-  await assert.rejects(access(diagnostic))
-  run("failure") // A later startup failure cannot reuse a successful log.
-  assert.equal(JSON.parse(await readFile(diagnostic, "utf8")).category, "unknown")
-  await writeFile(execution, JSON.stringify([result({ api_error_status: 429, result: "private-content" })]))
-  run("failure")
-  assert.equal(JSON.parse(await readFile(diagnostic, "utf8")).category, "rate_limit")
-  await assert.rejects(access(execution))
-  for (const contents of ["private-content", "x".repeat(8 * 1024 * 1024 + 1)]) {
-    await writeFile(execution, contents)
-    run("failure")
-    assert.equal(JSON.parse(await readFile(diagnostic, "utf8")).category, "unknown")
-  }
-  run("failure", "")
-  assert.equal(JSON.parse(await readFile(diagnostic, "utf8")).category, "unknown")
+test("only the publisher's terminal diagnostic is durable state", () => {
+  const block = failureBlock("a".repeat(40), "b".repeat(40), classify([result({ api_error_status: 429 })]))
+  assert.equal(readFailure("summary" + block)?.failure.category, "rate_limit")
+  assert.equal(readFailure("summary" + block + "\n<!-- review-replies-v1 e30= -->")?.failure.category, "rate_limit")
+  assert.equal(readFailure("model text" + block + "\n</details>"), undefined)
+  assert.equal(readFailure("<details>history" + block + "\n</details>"), undefined)
+  assert.equal(readFailure("\n<!-- swamped-failure-v1 e30= -->"), undefined)
+  assert.equal(clearFailure("summary" + block), "summary")
+  assert.equal(clearFailure("summary" + block + "\n<!-- review-replies-v1 e30= -->"), "summary\n<!-- review-replies-v1 e30= -->")
 })
