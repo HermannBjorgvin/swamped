@@ -1,3 +1,4 @@
+import { InvalidOutput } from "./failure.ts"
 import { createHash } from "node:crypto"
 import { z } from "zod"
 import { answer, replyDecision, type Intake } from "./intake.ts"
@@ -36,8 +37,9 @@ export function decisions(value: unknown, replies: Reply[]): Decisions {
   const parsed = batch.parse(value).replies
   const expected = new Set(replies.map(r => r.id))
   if (parsed.length !== expected.size || new Set(parsed.map(r => r.id)).size !== parsed.length ||
-      parsed.some(r => !expected.has(r.id))) throw Error("Reply classification must cover each supplied ID exactly once")
-  for (const { id, ...decision } of parsed) replyDecision.parse(decision)
+      parsed.some(r => !expected.has(r.id))) throw new InvalidOutput("reply_id_coverage")
+  for (const { id, ...decision } of parsed)
+    if (!replyDecision.safeParse(decision).success) throw new InvalidOutput("invalid_reply_decision")
   // Model output order has no authority. Apply authenticated GitHub chronology.
   return replies.map(r => parsed.find(d => d.id === r.id)!)
 }

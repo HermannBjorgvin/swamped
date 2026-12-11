@@ -4,7 +4,10 @@ import { mkdtemp, mkdir, writeFile, symlink, rm } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import type { SDKMessage, PreToolUseHookInput } from "@anthropic-ai/claude-agent-sdk"
-import { consume, runModel, ModelFailure, modelOptions, readBoundary, toolPermission } from "./claude.ts"
+import { z } from "zod"
+import type { Failure, ModelStage } from "./failure.ts"
+import { decisions, type Reply } from "./replies.ts"
+import { consume, runModel, ModelFailure, validatedModel, claude, modelOptions, readBoundary, toolPermission } from "./claude.ts"
 
 async function* stream(events: unknown[], crash = false) {
   for (const event of events) yield event as SDKMessage
@@ -86,30 +89,74 @@ test("SDK child has no GitHub credentials, project settings, connectors or shell
   }
 })
 
-test("only confirmed service failures receive one additional SDK attempt", async () => {
+test("one retry budget covers SDK and validation failures without retrying quota or auth", async t => {
   const old = process.env.CLAUDE_CODE_OAUTH_TOKEN
   process.env.CLAUDE_CODE_OAUTH_TOKEN = "fixture-token"
-  try {
-    for (const [status, expected] of [[401, 1], [429, 1], [500, 2]] as const) {
-      let calls = 0
-      await assert.rejects(runModel("intake", () => {
-        calls++
-        return stream([{ type: "result", subtype: "success", is_error: true, api_error_status: status }])
-      }), ModelFailure)
-      assert.equal(calls, expected)
-    }
+  const logs: string[] = []
+  t.mock.method(console, "warn", (message: string) => logs.push(message))
+  const success = { type: "result", subtype: "success", is_error: false, structured_output: { ok: true } }
+  const missing = { type: "result", subtype: "success", is_error: false, result: "private-content @someone" }
+  const schema = z.object({ ok: z.literal(true) }).strict()
+  async function scenario(events: unknown[], expectedCalls: number, category?: string, reason?: string) {
     let calls = 0
-    const value = await runModel("intake", () => {
-      calls++
-      return calls === 1 ? stream([{ type: "result", subtype: "success", is_error: true, api_error_status: 529 }])
-        : stream([{ type: "result", subtype: "success", is_error: false, structured_output: { recovered: true } }])
-    })
-    assert.deepEqual(value, { recovered: true })
-    assert.equal(calls, 2)
+    const mock = t.mock.method(claude, "run", async (stage: ModelStage, retry?: Failure) => runModel(stage, args => {
+      if (retry?.category === "invalid_output") assert.match(args.prompt as string, /previous attempt failed structured-output validation/)
+      return stream([events[Math.min(calls++, events.length - 1)]])
+    }, retry))
+    try {
+      if (category) await assert.rejects(validatedModel("triage", value => schema.parse(value)), (e: unknown) => {
+        assert.ok(e instanceof ModelFailure)
+        assert.equal(e.failure.category, category)
+        assert.equal(e.failure.attempts, expectedCalls)
+        if (reason) assert.equal(e.failure.reason, reason)
+        return true
+      })
+      else assert.deepEqual(await validatedModel("triage", value => schema.parse(value)), { ok: true })
+      assert.equal(calls, expectedCalls)
+    } finally { mock.mock.restore() }
+  }
+  try {
+    await scenario([missing, success], 2)
+    await scenario([missing], 2, "invalid_output", "missing_structured_output")
+    await scenario([{ ...success, structured_output: { private: "private-content @someone" } }, success], 2)
+    await scenario([{ ...success, structured_output: {} }], 2, "invalid_output", "schema_validation")
+    await scenario([{ type: "result", subtype: "error_max_structured_output_retries", is_error: true }], 2,
+      "invalid_output", "structured_output_retries_exhausted")
+    await scenario([{ type: "result", is_error: true, api_error_status: 529 }, success], 2)
+    // Mixed failures must not multiply retries across layers.
+    await scenario([{ type: "result", is_error: true, api_error_status: 529 }, missing, success], 2,
+      "invalid_output", "missing_structured_output")
+    await scenario([missing, { type: "result", is_error: true, api_error_status: 429 }], 2, "rate_limit")
+    for (const [status, category] of [[401, "authentication"], [429, "rate_limit"], [400, "unknown"]])
+      await scenario([{ type: "result", is_error: true, api_error_status: status }], 1, category as string)
+    await scenario([{ type: "result", is_error: true, subtype: "error_max_turns" }], 1, "turn_limit")
+    assert.ok(logs.some(line => line.includes('"reason":"schema_validation"')))
+    assert.doesNotMatch(logs.join("\n"), /private-content|@someone|fixture-token/)
   } finally {
     if (old === undefined) delete process.env.CLAUDE_CODE_OAUTH_TOKEN
     else process.env.CLAUDE_CODE_OAUTH_TOKEN = old
   }
+})
+
+test("reply coverage and inconsistent decisions have distinct diagnostics; programming errors propagate", async t => {
+  const reply = { id: "IC_example" } as Reply
+  for (const [value, reason] of [
+    [{ replies: [] }, "reply_id_coverage"],
+    [{ replies: [{ id: reply.id, intent: "progress", feature: "accept", split: "none" }] }, "invalid_reply_decision"],
+  ] as const) {
+    const mock = t.mock.method(claude, "run", async () => value)
+    await assert.rejects(validatedModel("triage", value => decisions(value, [reply])), (e: unknown) => {
+      assert.ok(e instanceof ModelFailure)
+      assert.equal(e.failure.reason, reason)
+      assert.equal(e.failure.attempts, 2)
+      return true
+    })
+    assert.equal(mock.mock.callCount(), 2)
+    mock.mock.restore()
+  }
+  const mock = t.mock.method(claude, "run", async () => ({}))
+  await assert.rejects(validatedModel("triage", () => { throw new TypeError("programming defect") }), TypeError)
+  assert.equal(mock.mock.callCount(), 1)
 })
 
 test("typed assistant errors are diagnostic; a later successful result wins", async () => {

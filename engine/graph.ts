@@ -1,5 +1,5 @@
 import { Annotation, END, START, StateGraph } from "@langchain/langgraph"
-import { claude, ModelFailure } from "./claude.ts"
+import { validatedModel, ModelFailure } from "./claude.ts"
 import { snapshot, maintainer } from "./github.ts"
 import { prepare, save, type Plan, type Handoff } from "./runtime.ts"
 import { proposalQuestions, reconcile, waitingOn, type Intake } from "./intake.ts"
@@ -21,14 +21,11 @@ const State = Annotation.Root({
 // Expected model failures become safe diagnostics. API and programming failures
 // propagate to the workflow's fallback notifier.
 async function model<T>(stage: ModelStage, accept: (value: unknown) => T): Promise<T | { failure: Failure }> {
-  let value: unknown
-  try { value = await claude.run(stage) }
+  try { return await validatedModel(stage, accept) }
   catch (error) {
     if (error instanceof ModelFailure) return { failure: error.failure }
     throw error
   }
-  try { return accept(value) }
-  catch { return { failure: { version: 1, stage, category: "invalid_output" } } }
 }
 
 export const graph = new StateGraph(State)

@@ -1,11 +1,38 @@
 import { z } from "zod"
 
+export const outputReason = z.enum([
+  "missing_structured_output", "structured_output_retries_exhausted", "schema_validation",
+  "reply_id_coverage", "invalid_reply_decision",
+])
+export class InvalidOutput extends Error {
+  readonly reason: z.infer<typeof outputReason>
+  constructor(reason: z.infer<typeof outputReason>) { super(reason); this.reason = reason }
+}
+
+const schemaField = z.enum(["replies", "id", "intent", "feature", "split", "decision", "question",
+  "includes", "highlights", "complete", "summary", "findings", "thread", "status", "detail", "path", "line", "unknown"])
+const schemaIssue = z.object({
+  code: z.enum(["invalid_type", "invalid_value", "unrecognized_keys", "too_big", "too_small", "invalid_format",
+    "invalid_union", "invalid_key", "invalid_element", "not_multiple_of", "custom"]),
+  path: z.array(z.union([schemaField, z.number().int().min(0).max(100000)])).max(6),
+}).strict()
+export function schemaDiagnostics(error: z.ZodError) {
+  return error.issues.slice(0, 5).map(issue => schemaIssue.parse({
+    code: issue.code,
+    path: issue.path.slice(0, 6).map(part => typeof part === "number" && Number.isInteger(part) && part >= 0 && part <= 100000
+      ? part : schemaField.safeParse(part).success ? part : "unknown"),
+  }))
+}
+
 export const failureSchema = z.object({
   version: z.literal(1),
   stage: z.enum(["triage", "intake", "claude", "late"]),
   category: z.enum(["rate_limit", "authentication", "service", "turn_limit", "invalid_output", "unknown"]),
   status: z.number().int().min(100).max(599).optional(),
   resetAt: z.iso.datetime().optional(),
+  reason: outputReason.optional(),
+  attempts: z.union([z.literal(1), z.literal(2)]).optional(),
+  validation: z.array(schemaIssue).max(5).optional(),
 }).strict()
 export type Failure = z.infer<typeof failureSchema>
 export type ModelStage = Failure["stage"]
@@ -29,7 +56,7 @@ export function classifyFailure(stage: ModelStage, messages: unknown, now = Date
   if (status === 401 || status === 403) return { ...failure, category: "authentication" }
   if (failure.status && failure.status >= 500) return { ...failure, category: "service" }
   if (result.subtype === "error_max_turns") return { ...failure, category: "turn_limit" }
-  if (result.subtype === "error_max_structured_output_retries") return { ...failure, category: "invalid_output" }
+  if (result.subtype === "error_max_structured_output_retries") return { ...failure, category: "invalid_output", reason: "structured_output_retries_exhausted" }
   if (failure.status === undefined && (error === "authentication_failed" || error === "oauth_org_not_allowed" || error === "cloud_credential_error"))
     return { ...failure, category: "authentication" }
   if (failure.status === undefined && (error === "server_error" || error === "overloaded")) return { ...failure, category: "service" }
@@ -47,6 +74,21 @@ export function classifyFailure(stage: ModelStage, messages: unknown, now = Date
     failure.resetAt = new Date(reset * 1000).toISOString()
   }
   return failure
+}
+
+const responseNames: Record<ModelStage, string> = {
+  triage: "reply-classification", intake: "scope-assessment", claude: "code-review", late: "latest-reply classification",
+}
+const outputDetails: Record<z.infer<typeof outputReason>, string> = {
+  missing_structured_output: "Claude finished without the required structured result.",
+  structured_output_retries_exhausted: "The Agent SDK exhausted its structured-output retries.",
+  schema_validation: "The result did not match the required response schema.",
+  reply_id_coverage: "The result did not cover every supplied reply ID exactly once.",
+  invalid_reply_decision: "The result marked a reply as a progress update while also assigning a scope decision.",
+}
+export function invalidOutputReason(failure: Failure) {
+  return `The ${responseNames[failure.stage]} response was invalid.` +
+    (failure.reason ? " " + outputDetails[failure.reason] : "")
 }
 
 export function failureReason(failure?: Failure): string {
@@ -73,12 +115,15 @@ export function failureReason(failure?: Failure): string {
       reason = "Claude reached the configured turn limit before completing the review."
       break
     case "invalid_output":
-      reason = "Claude did not return a valid structured response."
+      reason = invalidOutputReason(failure)
       break
     default:
       reason = "The workflow could not complete analysis or publication, and no specific cause could be confirmed."
   }
-  return `${intro}${where}\n\n${reason}\n\nNo automatic retry has been started.`
+  const retry = failure?.attempts === 2
+    ? "One automatic retry was attempted. No further retry is scheduled."
+    : "No automatic retry has been started."
+  return `${intro}${where}\n\n${reason}\n\n${retry}`
 }
 
 const savedFailure = z.object({
@@ -99,7 +144,7 @@ export function failureBlock(head: string, base: string, failure: Failure) {
     authentication: "Claude authentication failed.",
     service: "Claude service error.",
     turn_limit: "Review turn limit reached.",
-    invalid_output: "Invalid review response.",
+    invalid_output: `Invalid ${responseNames[failure.stage]} response.`,
     unknown: "The review could not finish.",
   }
   return "\n<!-- swamped-error -->\n\n" + reasons[failure.category] +

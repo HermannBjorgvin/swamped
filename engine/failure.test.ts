@@ -1,6 +1,7 @@
 import { test } from "node:test"
 import assert from "node:assert/strict"
-import { classifyFailure, failureReason, failureSchema, failureBlock, readFailure, clearFailure } from "./failure.ts"
+import { z } from "zod"
+import { schemaDiagnostics, classifyFailure, failureReason, failureSchema, failureBlock, readFailure, clearFailure } from "./failure.ts"
 
 const now = Date.parse("2026-12-07T20:00:00Z")
 const result = (fields: Record<string, unknown> = {}) => ({ type: "result", subtype: "success", is_error: true, ...fields })
@@ -84,4 +85,34 @@ test("only the publisher's terminal diagnostic is durable state", () => {
   assert.equal(readFailure("\n<!-- swamped-failure-v1 e30= -->"), undefined)
   assert.equal(clearFailure("summary" + block), "summary")
   assert.equal(clearFailure("summary" + block + "\n<!-- review-replies-v1 e30= -->"), "summary\n<!-- review-replies-v1 e30= -->")
+})
+
+
+test("invalid-output diagnostics and retry history survive state serialization", () => {
+  for (const [stage, label] of [["triage", "reply-classification"], ["intake", "scope-assessment"],
+    ["claude", "code-review"], ["late", "latest-reply classification"]] as const) {
+    const failure = failureSchema.parse({ version: 1, stage, category: "invalid_output", reason: "reply_id_coverage", attempts: 2 })
+    const block = failureBlock("a".repeat(40), "b".repeat(40), failure)
+    assert.ok(block.includes(`Invalid ${label} response.`))
+    assert.deepEqual(readFailure(block)?.failure, failure)
+    assert.match(failureReason(failure), /every supplied reply ID exactly once/)
+    assert.match(failureReason(failure), /One automatic retry was attempted/)
+    assert.doesNotMatch(failureReason(failure), /No automatic retry has been started|@/)
+    assert.doesNotMatch(block, /embarrassing/)
+  }
+  assert.equal(failureSchema.safeParse({ version: 1, stage: "triage", category: "invalid_output", reason: "private-text" }).success, false)
+  assert.equal(failureSchema.safeParse({ version: 1, stage: "triage", category: "invalid_output", attempts: 3 }).success, false)
+})
+
+
+test("schema diagnostics retain field paths and codes without values or arbitrary keys", () => {
+  const schema = z.object({ replies: z.array(z.object({ intent: z.enum(["progress", "review"]) }).strict()) })
+  const parsed = schema.safeParse({ replies: [{ intent: "secret-value", "secret-key": "secret-value" }] })
+  assert.equal(parsed.success, false)
+  if (parsed.success) return
+  const diagnostics = schemaDiagnostics(parsed.error)
+  assert.deepEqual(diagnostics[0], { code: "invalid_value", path: ["replies", 0, "intent"] })
+  assert.doesNotMatch(JSON.stringify(diagnostics), /secret/)
+  const arbitrary = new z.ZodError([{ code: "custom", path: ["secret-key"], message: "secret-message" }])
+  assert.deepEqual(schemaDiagnostics(arbitrary), [{ code: "custom", path: ["unknown"] }])
 })
