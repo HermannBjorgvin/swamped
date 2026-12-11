@@ -151,7 +151,7 @@ test("review lifecycle against simulated GitHub, without models or external writ
   const intake = () => comments.find(c => hasStatusIntake(c.body)) || comments.filter(c => isIntakeComment(c.body)).at(-1)!
   const scopePings = () => comments.filter(c => c.body.startsWith("@") && /<!-- scope-attention:/.test(c.body))
   async function cycle(options: {
-    failure?: Failure; invalidStage?: ModelStage; trigger?: Trigger; answers?: (reply: Reply) => ReplyDecision; scope?: unknown; preview?: boolean;
+    failure?: Failure; invalidStage?: ModelStage; invalidOnce?: boolean; trigger?: Trigger; answers?: (reply: Reply) => ReplyDecision; scope?: unknown; preview?: boolean;
     assessment?: (plan: Plan) => Assessment; during?: () => void; late?: (reply: Reply) => ReplyDecision; afterSeal?: () => void
   } = {}) {
     t.mock.timers.tick(1000)
@@ -163,7 +163,7 @@ test("review lifecycle against simulated GitHub, without models or external writ
     const mock = t.mock.method(claude, "run", async (stage: ModelStage) => {
       calls.push(stage)
       if (options.failure?.stage === stage) throw new ModelFailure(options.failure)
-      if (options.invalidStage === stage) return { invalid: true }
+      if (options.invalidStage === stage && (!options.invalidOnce || calls.filter(s => s === stage).length === 1)) return { invalid: true }
       plan = await load<Plan>(".review/plan.json")
       if (stage === "triage") return { replies: plan.pendingReplies.map(r => ({ id: r.id, ...(options.answers?.(r) || progress) })) }
       if (stage === "intake") return options.scope || proposal
@@ -650,9 +650,35 @@ test("review lifecycle against simulated GitHub, without models or external writ
       assert.equal(writes, before)
       assert.equal(failed.handoff.failure?.category, "invalid_output")
       assert.equal(failed.handoff.failure?.stage, stage)
+      assert.equal(failed.handoff.failure?.reason, "schema_validation")
+      assert.equal(failed.handoff.failure?.attempts, 2)
+      assert.equal(failed.calls.filter(s => s === stage).length, 2)
       assert.equal(reviews.length, 0)
     })
   }
+  await t.test("a reply-classification retry continues review once without posting a failure", async () => {
+    reset()
+    add("Tested on battery: the chime, display updates and buttons work. The requested perf counters cannot survive the reset needed to reconnect USB.")
+    const result = await cycle({ trigger: "comment", invalidStage: "triage", invalidOnce: true, answers: () => request })
+    assert.deepEqual(result.calls, ["triage", "triage", "intake", "claude"])
+    assert.equal(result.handoff.failure, undefined)
+    assert.equal(reviews.length, 1)
+    assert.equal(unhandled((await snapshot(307)).replies, readCursor(summary().body)).length, 0)
+    assert.equal(comments.filter(c => c.body.includes("review-attention:")).length, 0)
+  })
+  await t.test("two invalid reply classifications publish one report and keep the reply pending", async () => {
+    reset()
+    add("Battery testing is complete.")
+    const result = await cycle({ trigger: "comment", invalidStage: "triage" })
+    assert.deepEqual(result.calls, ["triage", "triage"])
+    assert.equal(reviews.length, 0)
+    assert.equal(unhandled((await snapshot(307)).replies, readCursor(summary().body)).length, 1)
+    assert.match(summary().body, /Invalid reply-classification response/)
+    const reports = comments.filter(c => c.body.includes("review-attention:"))
+    assert.equal(reports.length, 1)
+    assert.match(reports[0].body, /One automatic retry was attempted/)
+    assert.doesNotMatch(reports[0].body, /@/)
+  })
   await t.test("a failed follow-up retains old findings and cannot restore a merge status on CI", async () => {
     reset()
     await cycle()
