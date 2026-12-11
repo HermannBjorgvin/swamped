@@ -12,7 +12,7 @@
    - **Selected PRs.** Set `SWAMPED_AUTO_REVIEW_PRS` to a comma-separated list of PR numbers to handle their pushes and conversations automatically.
    - **All eligible PRs.** Set `SWAMPED_AUTO_REVIEW_ALL_PRS=true`. Existing open PRs enter on their next event or a manual request.
 
-Swamped reports the checks and commit statuses GitHub shows on the PR's current head, including external CI. It also checks for fork workflows awaiting maintainer approval. CI is informational and does not affect the review verdict. Each review refreshes the summary. To refresh it as soon as a CI workflow completes, add its display name to the caller's `workflow_run.workflows` list. The caller needs `checks: read`, `statuses: read` and `actions: read`.
+CI stays in GitHub’s checks panel, including runs awaiting maintainer approval; Swamped does not copy a CI snapshot into Review status. CI does not affect the code verdict. To let CI completion refresh review state, add the workflow’s display name to the caller’s `workflow_run.workflows` list. The caller needs `checks: read`, `statuses: read` and `actions: read`.
 
 To leave an existing backlog alone, set `SWAMPED_EXCLUDE_PRS_OPENED_BEFORE` in the example caller, or pass `exclude_prs_opened_before: '2027-01-01'` directly. A PR opened on January 1 (UTC) qualifies. A PR opened on December 31 stays excluded after a push or reopen. A blank date leaves all opening dates eligible.
 

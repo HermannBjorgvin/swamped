@@ -1,4 +1,4 @@
-import { api, target, maintainer } from "./github.ts"
+import { api, target } from "./github.ts"
 import { excluded } from "./policy.ts"
 export async function notify(number: number, reason: string) {
   if (excluded(number)) return
@@ -11,5 +11,5 @@ export async function notify(number: number, reason: string) {
   if (comments.some(c => c.user?.login === "github-actions[bot]" && c.body?.endsWith(marker))) return
   const link = process.env.GITHUB_RUN_ID ? ` [Workflow run](https://github.com/${target.owner}/${target.repo}/actions/runs/${run}).` : ""
   await api.rest.issues.createComment({ ...target, issue_number: number,
-    body: `@${maintainer} — the review needs attention.\n\n${reason}\n\nTo retry, reply in the PR conversation with **“Please review again”**, or manually run **PR review assistant** for this pull request in **publish** mode.${link}\n\n${marker}` })
+    body: `${reason}\n\nAnother review can be requested with **“Please review again”**.${link}\n\n${marker}` })
 }

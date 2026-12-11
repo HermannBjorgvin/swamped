@@ -14,14 +14,15 @@ test("only verified fixes in our own or explicitly enabled legacy Claude bot thr
       updatedAt: "2026-01-01", author: { login, __typename: type }, pullRequestReview: { body, author: { login, __typename: type } } }] },
   })
   const snapshot = { context: { threads: [thread("own", "github-actions"), thread("legacy", "claude"),
+    thread("marked", "github-actions", "Bot", "@author\n\nChanges requested.\n\n<!-- swamped-review-v1 base:" + "b".repeat(40) + " -->"),
     thread("human", "maintainer", "User"), thread("fake", "claude", "User"), thread("other", "github-actions", "Bot", "Other automation"),
     thread("pending", "claude"), thread("ambiguous", "claude")] } } as unknown as Snapshot
   const finding = (thread: string, status: "fixed" | "needs_evidence" = "fixed") => ({ thread, status, detail: "Verified", path: "", line: 0 })
   const review: Assessment = { complete: true, summary: "Checked", findings: [
-    ...["own", "legacy", "human", "fake", "other", "ambiguous"].map(id => finding(id)), finding("pending", "needs_evidence"), finding("ambiguous", "needs_evidence"),
+    ...["own", "legacy", "marked", "human", "fake", "other", "ambiguous"].map(id => finding(id)), finding("pending", "needs_evidence"), finding("ambiguous", "needs_evidence"),
   ] }
-  assert.deepEqual(resolvableThreads(snapshot, review), ["own", "legacy"])
+  assert.deepEqual(resolvableThreads(snapshot, review), ["own", "legacy", "marked"])
   assert.deepEqual(resolvableThreads(snapshot, { ...review, complete: false }), [])
   delete process.env.RESOLVE_LEGACY_CLAUDE_THREADS
-  assert.deepEqual(resolvableThreads(snapshot, review), ["own"])
+  assert.deepEqual(resolvableThreads(snapshot, review), ["own", "marked"])
 })

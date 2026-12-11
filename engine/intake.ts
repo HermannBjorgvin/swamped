@@ -2,6 +2,8 @@ import { z } from "zod"
 
 const legacyIntakeHeading = "## Clawdmeter PR intake"
 const intakeMarker = /\n<!-- intake-v1 ([A-Za-z0-9+/=]+) -->$/
+const statusMarker = /^(## (?:Review status|[^\n]+ PR review))\n<!-- intake-v2 ([A-Za-z0-9+/=]+) -->/
+const scopeBlock = /\n\n<!-- swamped-scope -->[\s\S]*?<!-- \/swamped-scope -->/g
 
 export function isIntakeComment(body: string | null | undefined): boolean {
   return !!body && (body.startsWith(legacyIntakeHeading + "\n") || intakeMarker.test(body))
@@ -11,7 +13,9 @@ const decision = z.discriminatedUnion("decision", [
   z.object({ decision: z.literal("proceed") }).strict(),
   z.object({ decision: z.literal("ask"), question: question.min(1) }).strict(),
 ])
-export const proposal = z.object({ feature: decision, split: decision }).strict()
+const brief = { includes: z.array(z.string().trim().min(1).max(240)).max(4).optional(),
+  highlights: z.array(z.string().trim().min(1).max(300)).max(3).optional() }
+export const proposal = z.object({ feature: decision, split: decision, ...brief }).strict()
 export const intakeOutputSchema = z.toJSONSchema(proposal, { target: "draft-7" })
 
 // Keep the persisted intake format compatible; only explicit asks create questions.
@@ -20,6 +24,8 @@ export function proposalQuestions(value: unknown) {
   return {
     feature: scope.feature.decision === "ask" ? scope.feature.question : "",
     split: scope.split.decision === "ask" ? scope.split.question : "",
+    ...(scope.includes ? { includes: scope.includes } : {}),
+    ...(scope.highlights ? { highlights: scope.highlights } : {}),
   }
 }
 // Claude accepts a plain object schema; discriminated unions emit unsupported oneOf.
@@ -34,13 +40,14 @@ export const replyDecision = replyShape.refine(
   "Progress updates cannot carry intake decisions",
 )
 export type ReplyDecision = z.infer<typeof replyDecision>
-const questions = z.object({ feature: question, split: question })
+const questions = z.object({ feature: question, split: question, ...brief })
 const record = questions.extend({
   head: z.string().min(1),
   base: z.string().default(""), // Older intake records require fresh classification.
   reviewDue: z.boolean().default(false),
   featureDecision: z.enum(["open", "accepted", "deferred"]),
   splitDecision: z.enum(["open", "keep", "splitting"]),
+  questionAt: z.iso.datetime().optional(),
 })
 export type Intake = z.infer<typeof record>
 
@@ -49,9 +56,22 @@ export function parseIntake(json: string): Intake {
 }
 
 export function readIntake(body: string): Intake {
+  const status = statusMarker.exec(body)
+  if (status) return parseIntake(Buffer.from(status[2], "base64").toString("utf8"))
   const marker = intakeMarker.exec(body)
   if (!marker) throw Error("Unrecognized intake record")
   return parseIntake(Buffer.from(marker[1], "base64").toString("utf8"))
+}
+
+export const hasStatusIntake = (body: string) => statusMarker.test(body)
+export const clearIntake = (body: string) => body.replace(statusMarker, "$1").replace(scopeBlock, "")
+
+// Keep machine state at the beginning, outside historical assessments and the
+// terminal failure/reply markers. Only authenticated bot comments are read.
+export function withIntake(body: string, state: Intake) {
+  const clean = clearIntake(body)
+  const marker = "<!-- intake-v2 " + Buffer.from(JSON.stringify(record.parse(state))).toString("base64") + " -->"
+  return clean.replace(/^(## (?:Review status|[^\n]+ PR review))\n/, "$1\n" + marker + "\n")
 }
 
 export function reconcile(head: string, base: string, next: z.infer<typeof questions>, prior?: Intake, ownerAuthored = false): Intake {
@@ -61,6 +81,7 @@ export function reconcile(head: string, base: string, next: z.infer<typeof quest
     // Authorship approves the feature, but does not override an explicit deferral.
     featureDecision: ownerAuthored && featureDecision === "open" ? "accepted" : featureDecision,
     splitDecision: prior?.base === base && prior.split === next.split ? prior.splitDecision : "open",
+    ...(prior?.questionAt ? { questionAt: prior.questionAt } : {}),
   }
 }
 
@@ -90,25 +111,4 @@ export function answer(state: Intake, prior: Intake | undefined, reply: ReplyDec
     if (reply.split === "split") state = { ...state, splitDecision: "splitting" }
   }
   return state
-}
-
-export function intakeComment(state: Intake, owner: string, author: string) {
-  let heading = "## Ready for code review"
-  let text = "Scope is ready for code review."
-  switch (waitingOn(state)) {
-    case "feature":
-      heading = state.featureDecision === "deferred" ? "## Feature on hold" : "## A question before review"
-      text = state.featureDecision === "deferred"
-        ? "Feature review is on hold pending a revised scope or a new maintainer decision.\n\n" + state.feature
-        : "@" + owner + ", " + state.feature + "\n\nPlease reply here with your decision so we can continue the review."
-      break
-    case "split":
-      heading = state.splitDecision === "splitting" ? "## Waiting for revised scope" : "## A question before review"
-      text = state.splitDecision === "splitting"
-        ? "Waiting for the revised scope.\n\n" + state.split
-        : "@" + author + ", " + state.split + "\n\nPlease reply here so we can continue the review. If you prefer to keep the changes together, explain why."
-      break
-  }
-  const encoded = Buffer.from(JSON.stringify(state)).toString("base64")
-  return heading + "\n\n" + text + "\n\n<!-- intake-v1 " + encoded + " -->"
 }

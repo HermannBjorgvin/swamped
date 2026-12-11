@@ -1,12 +1,13 @@
-import { api, heading, target, maintainer, verdictHeading } from "./github.ts"
+import { api, heading, target, maintainer, isSwampedReview, digest } from "./github.ts"
 import { verdict } from "./verdict.ts"
-import { intakeComment, sameQuestion, waitingOn, type Intake } from "./intake.ts"
+import { clearIntake, withIntake, sameQuestion, waitingOn, type Intake } from "./intake.ts"
 import { checkpoint, readCursor } from "./replies.ts"
 import { resolvableThreads, resolutionDenied } from "./threads.ts"
 import { clearFailure, failureBlock, failureReason, readFailure } from "./failure.ts"
 import { notify } from "./notify.ts"
 import type { Handoff } from "./runtime.ts"
 import type { Snapshot } from "./freshness.ts"
+import { statusLine, readStatus, updateStatus, withBrief, withQuestions, clearQuestions, withFooter } from "./status.ts"
 
 export async function publish(handoff: Handoff, current: Snapshot, canPublish: boolean) {
   const { plan, review, reuse } = handoff
@@ -16,35 +17,85 @@ export async function publish(handoff: Handoff, current: Snapshot, canPublish: b
   const input = { ...data.input, ci: current.input.ci }
   const number = data.number
   const prior = plan.prior
+  let storedScope = scope || prior
+  let summaryId = data.summary?.id
+  if (storedScope) {
+    storedScope = { ...storedScope, questionAt: waitingOn(storedScope) === "ready" ? prior?.questionAt : sameQuestion(prior, storedScope)
+      ? prior?.questionAt || data.intake?.created_at || new Date().toISOString()
+      : scope ? new Date().toISOString() : storedScope.questionAt }
+  }
   const pending = prior && waitingOn(prior) !== "ready"
   async function currentRevision() {
     const { data: pr } = await api.rest.pulls.get({ ...target, pull_number: number })
     return pr.state === "open" && !pr.draft && pr.head.sha === input.sha && pr.base.sha === context.base
   }
   async function publishSummary(message: string) {
-    // Incomplete reviews keep replies pending so an explicit retry can recover them.
-    message = checkpoint(message, message.includes("Status: Review incomplete") ? [] : current.replies, readCursor(previous))
+    if (storedScope) {
+      message = withIntake(message, storedScope)
+      message = withBrief(message, storedScope.includes || [context.title], storedScope.highlights, storedScope.head !== input.sha)
+    }
+    const replies = readStatus(message) === "Review incomplete" ? [] : current.replies
+    const finish = (body: string) => checkpoint(withFooter(body), replies, readCursor(previous))
+    message = finish(message)
     if (message.length > 65000) throw Error("Review summary exceeds GitHub comment length")
     console.log(message)
-    if (!canPublish || message === previous || !(await currentRevision())) return
-    if (data.summary) await api.rest.issues.updateComment({ ...target, comment_id: data.summary.id, body: message })
-    else await api.rest.issues.createComment({ ...target, issue_number: number, body: message })
+    if (!canPublish) return
+    if (!(await currentRevision())) return
+    if (message !== previous) {
+      if (summaryId) await api.rest.issues.updateComment({ ...target, comment_id: summaryId, body: message })
+      else {
+        const result = await api.rest.issues.createComment({ ...target, issue_number: number, body: message })
+        summaryId = result.data.id
+      }
+    }
+    // Save the question identity before posting. A failed post can be retried
+    // without creating another status or losing the original reply window.
+    if (storedScope && waitingOn(storedScope) !== "ready") {
+      const link = await scopeQuestion()
+      const linked = finish(withQuestions(message, link ? [link] : []))
+      if (linked !== message && await currentRevision())
+        await api.rest.issues.updateComment({ ...target, comment_id: summaryId!, body: linked })
+    }
+  }
+  async function scopeQuestion() {
+    if (!storedScope || handoff.failure) return undefined
+    const gate = waitingOn(storedScope)
+    if (gate === "ready" || storedScope[gate === "feature" ? "featureDecision" : "splitDecision"] !== "open") return undefined
+    const marker = `<!-- scope-attention:${digest([gate, storedScope[gate], storedScope.base, storedScope.questionAt])} -->`
+    const comments = await api.paginate(api.rest.issues.listComments, { ...target, issue_number: number, per_page: 100 })
+    const existing = comments.find(c => c.user?.login === "github-actions[bot]" && c.body?.endsWith(marker))
+      || (data.intake && data.intake.id !== data.summary?.id && sameQuestion(prior, storedScope) ? data.intake : undefined)
+    const recipient = gate === "feature" ? maintainer : context.author
+    const body = `@${recipient}, ${storedScope[gate]}\n\n${marker}`
+    let id = existing?.id
+    if (!id || existing?.body !== body) {
+      if (!(await currentRevision())) return undefined
+      if (id) await api.rest.issues.updateComment({ ...target, comment_id: id, body })
+      else {
+        const result = await api.rest.issues.createComment({ ...target, issue_number: number, body })
+        id = result.data.id
+      }
+    }
+    const label = gate === "feature" ? "Feature decision" : "PR split question"
+    return `[${label} for @${recipient}](https://github.com/${target.owner}/${target.repo}/pull/${number}#issuecomment-${id})`
   }
   function liveStatus(code: string, same: boolean) { return same ? code : "New revision awaiting review" }
   const refresh = async (status?: string, recovered = false) => {
-    const body = recovered ? clearFailure(previous) : previous
-    const code = /^Code assessment: (.+)$/m.exec(body)?.[1] || "Awaiting code review"
+    const body = recovered ? clearQuestions(clearFailure(previous)) : previous
+    const assessment = /^Code assessment: (.+)$/m.exec(body)?.[1] || "Awaiting code review"
+    const code = ["Contributor follow-up", "Maintainer decision needed"].includes(assessment) ? "Waiting for author" : assessment
     const same = body.includes(`\nReviewed commit: \`${input.sha}\` · base \`${context.base}\`\n`)
-    const state = readFailure(body) ? "Review incomplete" : status || liveStatus(code, same)
+    const incomplete = !recovered && (readFailure(body) || readStatus(body) === "Review incomplete")
+    const state = incomplete ? "Review incomplete" : status || liveStatus(code, same)
     if (!body) {
-      await publishSummary([heading, "", "Status: " + state, "", "Current CI: " + input.ci].join("\n"))
+      await publishSummary([heading, "", statusLine(state)].join("\n"))
       return
     }
-    let message = body.replace(/^Status: .*$/m, "Status: " + state).replace(/^Current CI: .*$/m, "Current CI: " + input.ci)
+    let message = updateStatus(body, state)
     if (!same && body.includes("Reviewed commit:") && !body.includes("<!-- review-stale -->")) {
       const diagnostic = readFailure(body)
-      const historical = clearFailure(body).replace(/\n<!-- review-replies-v1 [A-Za-z0-9+/=]+ -->$/, "")
-      message = [heading, "", "Status: " + state, "", "Current CI: " + input.ci, "",
+      const historical = clearQuestions(clearIntake(updateStatus(clearFailure(body), code))).replace(/\n<!-- review-replies-v1 [A-Za-z0-9+/=]+ -->$/, "")
+      message = [heading, "", statusLine(state), "",
         "The code has changed since the assessment below.", "", "<!-- review-stale -->",
         "<details><summary>Previous assessment</summary>", "", historical, "", "</details>"].join("\n") +
         (diagnostic ? failureBlock(diagnostic.head, diagnostic.base, diagnostic.failure) : "")
@@ -56,18 +107,7 @@ export async function publish(handoff: Handoff, current: Snapshot, canPublish: b
       ? "Feature deferred by maintainer" : "Waiting for a maintainer feature decision"
     return state.splitDecision === "splitting" ? "Waiting for revised scope" : "Waiting for the author's scope decision"
   }
-  async function closeSuperseded(keepId?: number) {
-    if (!canPublish) return
-    for (const old of data.intakeComments) {
-      if (old.id === keepId) continue
-      const question = (old.body || "").split("\n<!-- intake-v1 ")[0].replace(/^## [^\n]+\n+/, "").trim()
-      const archived = `## Previous ${target.repo} PR intake\n\n${question}\n\n**Superseded.** [Current intake question](#issuecomment-${keepId})`
-      if (await currentRevision()) await api.rest.issues.updateComment({ ...target, comment_id: old.id, body: archived })
-    }
-  }
   if (!handoff.failure && (reuse || (!scope && pending))) {
-    if (pending && !canPublish) console.log(intakeComment(prior, maintainer, context.author).split("\n<!--")[0])
-    await closeSuperseded(data.intake?.id)
     await refresh(pending ? holdStatus(prior) : prior?.reviewDue ? "Awaiting fresh code review" : undefined)
     return
   }
@@ -75,20 +115,7 @@ export async function publish(handoff: Handoff, current: Snapshot, canPublish: b
     if (scope.head !== input.sha || scope.base !== context.base) throw Error("Intake evaluated a different revision")
     const waiting = waitingOn(scope) !== "ready"
     scope.reviewDue = !waiting && (!!data.intake || !!handoff.failure)
-    if (waiting || data.intake || handoff.failure) {
-      const message = intakeComment(scope, maintainer, context.author)
-      console.log(message.split("\n<!--")[0])
-      let keepId = data.intake?.id
-      if (canPublish && message !== data.intake?.body && await currentRevision()) {
-        if (data.intake && (!waiting || sameQuestion(prior, scope)))
-          await api.rest.issues.updateComment({ ...target, comment_id: data.intake.id, body: message })
-        else {
-          const result = await api.rest.issues.createComment({ ...target, issue_number: number, body: message })
-          keepId = result.data.id
-        }
-      }
-      await closeSuperseded(keepId)
-    }
+    storedScope = { ...scope, questionAt: storedScope?.questionAt }
     if (waiting && !handoff.failure) {
       await refresh(holdStatus(scope), true)
       return
@@ -97,10 +124,10 @@ export async function publish(handoff: Handoff, current: Snapshot, canPublish: b
   if (handoff.failure) {
     // Keep previous findings visible and replies pending. No partial assessment,
     // formal verdict, or thread resolution is published after a model failure.
-    const old = clearFailure(previous).replace(/\n<!-- review-replies-v1 [A-Za-z0-9+/=]+ -->$/, "")
+    const old = clearQuestions(clearFailure(previous)).replace(/\n<!-- review-replies-v1 [A-Za-z0-9+/=]+ -->$/, "")
     const message = old
-      ? old.replace(/^Status: .*$/m, "Status: Review incomplete").replace(/^Current CI: .*$/m, "Current CI: " + input.ci)
-      : [heading, "", "Status: Review incomplete", "", "Current CI: " + input.ci].join("\n")
+      ? updateStatus(old, "Review incomplete")
+      : [heading, "", statusLine("Review incomplete")].join("\n")
     await publishSummary(message + failureBlock(input.sha, context.base, handoff.failure))
     if (canPublish && !plan.cooldown) await notify(number, failureReason(handoff.failure))
     return
@@ -109,10 +136,19 @@ export async function publish(handoff: Handoff, current: Snapshot, canPublish: b
   const missing = data.outstanding.filter((o) => !checked.has(o.id))
   const decision = verdict(input, review)
   const code = decision === "Review needed" ? "Review incomplete" : decision
+  if (code === "Review incomplete") {
+    // An incomplete assessment is a workflow report, never a partial code review.
+    const old = clearQuestions(clearFailure(previous)).replace(/\n<!-- review-replies-v1 [A-Za-z0-9+/=]+ -->$/, "")
+    await publishSummary(old ? updateStatus(old, code) : [heading, "", statusLine(code)].join("\n"))
+    if (canPublish) await notify(number, "The review could not be completed. " +
+      (review?.summary || "The reviewer did not return a complete assessment."))
+    return
+  }
+  if (storedScope && review) storedScope.reviewDue = false
   const labels = {
     blocking: "issue (blocking):",
     needs_evidence: "question:",
-    preference: "question (maintainer):",
+    preference: "question:",
     nit: "suggestion (non-blocking):",
     highlight: "note:",
     verified: "note:",
@@ -158,17 +194,10 @@ export async function publish(handoff: Handoff, current: Snapshot, canPublish: b
   const message = [
     heading,
     "",
-    "Status: " + liveStatus(code, true),
-    "",
-    "Current CI: " + input.ci,
+    statusLine(liveStatus(code, true)),
     "",
     ...input.gaps,
-    review?.summary.replace(/\s+/g, " ").trim(),
-    "",
-    ...Array.from(actions, (item) => "- " + item),
-    ...missing.map((m) => m.text),
-    "",
-    ...(highlights.size ? ["**PR highlights**", "", ...Array.from(highlights, (h) => "- " + h), ""] : []),
+
     `<details><summary>Review details · ${verified.size} verified or resolved</summary>`,
     "",
     ...metadata,
@@ -179,7 +208,10 @@ export async function publish(handoff: Handoff, current: Snapshot, canPublish: b
     console.log(checks)
     details = "See the workflow log for the full verification details."
   }
-  const summaryBody = message + "\n\n" + details + "\n\n</details>"
+  if (storedScope && review) storedScope = { ...storedScope,
+    includes: review.includes || storedScope.includes || [context.title], highlights: [...highlights] }
+  let summaryBody = withBrief(message + "\n\n" + details + "\n\n</details>",
+    review?.includes || storedScope?.includes || [context.title], [...highlights])
   if (summaryBody.length > 65000) throw Error("Review exceeds GitHub comment length")
   if (!canPublish) {
     for (const c of inlineComments) console.log(`${c.path}:${c.line} ${c.body}`)
@@ -193,27 +225,21 @@ export async function publish(handoff: Handoff, current: Snapshot, canPublish: b
     if (code === "Changes requested") event = "REQUEST_CHANGES"
   }
   const latest = context.reviews.findLast(
-    (r) => r.author === "github-actions[bot]" && r.body?.startsWith(verdictHeading + "\n"),
+    (r) => r.author === "github-actions[bot]" && isSwampedReview(r.body),
   )
   const states = { APPROVE: "APPROVED", REQUEST_CHANGES: "CHANGES_REQUESTED", COMMENT: "COMMENTED" }
-  async function submit(event: keyof typeof states, verdict: string) {
-    const authorNeeded = code === "Contributor follow-up" || code === "Changes requested"
-    const mention = authorNeeded ? `@${context.author}`
-      : code === "Recommend merge" || code === "Maintainer decision needed" ? `@${maintainer}\n\n` : ""
-    const requests = [...new Set((review?.findings ?? [])
-      .filter(f => f.status === "blocking" || f.status === "needs_evidence")
-      .map(f => (f.path ? `\`${f.path}\` — ` : "") + f.detail.replace(/\s+/g, " ").trim()))].sort()
-    const introduction = authorNeeded
-      ? `## Your input is needed\n\n${mention}, the code review is complete. ` +
-        (code === "Changes requested" ? "Please address the following before we can recommend merging:" : "Please answer the following before we can recommend merging:") +
-        "\n\n" + requests.map(r => "- " + r).join("\n") +
-        "\n\nThanks for working through the feedback with us. Just reply here when you’re ready for a follow-up review."
-      : mention + verdict
-    const body = `${verdictHeading}\n\n${introduction}\n\nReviewed base: \`${context.base}\``
+  let reviewId = latest?.id
+  async function submit(event: keyof typeof states, note = "") {
+    const introduction = code === "Recommend merge" ? `@${maintainer} merging recommended 🚀`
+      : code === "Waiting for author" ? `@${context.author}`
+      : `@${context.author}\n\n${code}.`
+    const topLevel = [...Array.from(actions, item => "- " + item), ...missing.map(m => m.text)]
+    const body = introduction + (note ? "\n\n" + note : "") + (topLevel.length ? "\n\n" + topLevel.join("\n") : "") +
+      `\n\n<!-- swamped-review-v1 base:${context.base} -->`
     const repeated = latest?.state === states[event] && latest.commit === input.sha && latest.body === body
     if (repeated && !inlineComments.length) return
     if (!(await currentRevision())) return
-    await api.rest.pulls.createReview({
+    const result = await api.rest.pulls.createReview({
       ...target,
       pull_number: number,
       commit_id: input.sha,
@@ -221,17 +247,25 @@ export async function publish(handoff: Handoff, current: Snapshot, canPublish: b
       body,
       comments: inlineComments,
     })
+    reviewId = result.data.id
   }
   try {
-    await submit(event, code + ".")
+    await submit(event)
   } catch (err) {
     const approvalDisabled = err instanceof Error &&
       /not permitted to (?:create or )?approve pull requests/i.test(err.message)
     if (event !== "APPROVE" || !approvalDisabled) throw err
-    await submit("COMMENT", "No code blockers found. GitHub Actions approval is disabled for this repository.")
+    await submit("COMMENT", "This bot cannot submit an approving review with the repository’s current settings.")
+  }
+  if (reviewId) {
+    const url = `https://github.com/${target.owner}/${target.repo}/pull/${number}#pullrequestreview-${reviewId}`
+    const links = []
+    if (review?.findings.some(f => f.status === "needs_evidence" || f.status === "preference")) links.push(`[Review questions for @${context.author}](${url})`)
+    summaryBody = withQuestions(summaryBody, links)
+    summaryBody = summaryBody.replace("\n\n<details>", `\n\n[View code review](${url})\n\n<details>`)
   }
   const unresolved: string[] = []
-  if (review && code !== "Review incomplete") {
+  if (review) {
     for (const id of resolvableThreads(current, review)) {
       if (!(await currentRevision())) break
       try {
@@ -249,13 +283,6 @@ export async function publish(handoff: Handoff, current: Snapshot, canPublish: b
     "These findings are addressed, but GitHub denied permission to close their threads. They remain open:\n\n" +
     unresolved.join("\n") : ""
   await publishSummary(summaryBody + cleanup)
-  if (code === "Review incomplete") await notify(number,
-    "The assessment is incomplete. " + (review?.summary || "The reviewer did not return a complete assessment."))
-  // A failed review or summary write leaves the durable retry outstanding.
-  if (review && code !== "Review incomplete" && scope?.reviewDue && data.intake && await currentRevision()) {
-    await api.rest.issues.updateComment({ ...target, comment_id: data.intake.id,
-      body: intakeComment({ ...scope, reviewDue: false }, maintainer, context.author) })
-  }
 }
 function onRightSide(patch: string, targetLine: number) {
   let right = 0

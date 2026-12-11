@@ -12,7 +12,7 @@ import type { Trigger } from "./policy.ts"
 const State = Annotation.Root({
   number: Annotation<number>(), trigger: Annotation<Trigger>(), plan: Annotation<Plan>(),
   replies: Annotation<Decisions>(), reviewNeeded: Annotation<boolean>(),
-  questions: Annotation<{ feature: string; split: string }>(),
+  questions: Annotation<Pick<Intake, "feature" | "split" | "includes" | "highlights">>(),
   scope: Annotation<Intake | undefined>(), review: Annotation<Assessment | null>(),
   validated: Annotation<Snapshot>(), rejection: Annotation<string | undefined>(),
   failure: Annotation<Failure | undefined>(), handoff: Annotation<Handoff>(),
@@ -47,7 +47,7 @@ export const graph = new StateGraph(State)
     if (!scope) throw Error("Missing intake assessment")
     const { input, context, intake } = plan.snapshot
     const decided = applyReplies(reconcile(input.sha, context.base, scope, plan.prior, context.ownerAuthored),
-      plan.prior, replies, plan.pendingReplies, maintainer, context.author, intake?.created_at)
+      plan.prior, replies, plan.pendingReplies, maintainer, context.author, plan.prior?.questionAt || intake?.created_at)
     await save(".review/scope-decision.json", decided)
     return { scope: decided }
   })
