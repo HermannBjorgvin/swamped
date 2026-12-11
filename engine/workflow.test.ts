@@ -7,15 +7,17 @@ import { api, snapshot } from "./github.ts"
 import { source } from "./source.ts"
 import { load, type Plan, type Handoff } from "./runtime.ts"
 import { readCursor, unhandled, type Reply } from "./replies.ts"
-import { isIntakeComment, type ReplyDecision } from "./intake.ts"
+import { hasStatusIntake, isIntakeComment, readIntake, type ReplyDecision } from "./intake.ts"
 import type { Assessment } from "./verdict.ts"
 import type { Trigger } from "./policy.ts"
 import { graph } from "./graph.ts"
 import { failureBlock, readFailure, type Failure, type ModelStage } from "./failure.ts"
 import { claude, ModelFailure } from "./claude.ts"
 import { notify } from "./notify.ts"
+import { statusFooter } from "./status.ts"
 
 test("review lifecycle against simulated GitHub, without models or external writes", async t => {
+  t.mock.timers.enable({ apis: ["Date"], now: Date.UTC(2026, 11, 10) })
   const originalDir = process.cwd()
   const scratch = await mkdtemp(join(tmpdir(), "review-lifecycle-"))
   const env = { ...process.env }
@@ -34,7 +36,7 @@ test("review lifecycle against simulated GitHub, without models or external writ
   const owner = "review-owner"
   let sequence = 0, attempt = 0, fetches = 0, writes = 0
   let head = "a".repeat(40), base = "b".repeat(40), author = "author", draft = false, closed = false
-  let denyApproval = false, failSummary = false
+  let denyApproval = false, failSummary = false, failScopePing = false
   let resolutionFailure: "" | "forbidden" | "unexpected" = ""
   const deniedThreads = new Set<string>()
   type Comment = { id: number; node_id: string; user: { login: string }; body: string;
@@ -47,7 +49,7 @@ test("review lifecycle against simulated GitHub, without models or external writ
   const comments: Comment[] = [], reviews: Review[] = []
   const threads: { id: string; isResolved: boolean; isOutdated: boolean;
     comments: { nodes: Inline[]; pageInfo: { hasNextPage: boolean } } }[] = []
-  const time = () => new Date(Date.UTC(2026, 0, 1, 0, 0, ++sequence)).toISOString()
+  const time = () => { t.mock.timers.tick(1000); return new Date().toISOString() }
   const add = (body: string, login = "author") => {
     const at = time(), id = ++sequence
     const c: Comment = { id, node_id: `issue-${id}`, user: { login }, body, created_at: at, updated_at: at }
@@ -58,7 +60,7 @@ test("review lifecycle against simulated GitHub, without models or external writ
     const at = time(), id = String(++sequence)
     const c: Inline = { id: `inline-${id}`, fullDatabaseId: id, body,
       author: { login, __typename: login.endsWith("[bot]") ? "Bot" : "User" },
-      pullRequestReview: { body: login === "github-actions[bot]" ? "Widget code review\n" : "" },
+      pullRequestReview: { body: login === "github-actions[bot]" ? reviews.at(-1)?.body || "Widget code review\n" : "" },
       path: "README.md", line: 1, createdAt: at, updatedAt: at }
     threads.push({ id: `thread-${id}`, isResolved: false, isOutdated: false, comments: { nodes: [c], pageInfo: { hasNextPage: false } } })
     return c
@@ -105,7 +107,11 @@ test("review lifecycle against simulated GitHub, without models or external writ
       } else data = { data: { repository: { pullRequest: { reviewThreads: { nodes: structuredClone(threads), pageInfo: { hasNextPage: false } } } } } }
     } else if (opts.method !== "GET") {
       writes++
-      if (String(opts.body).startsWith("## Widget PR review") && failSummary) {
+      if (String(opts.body).startsWith("@") && String(opts.body).includes("<!-- scope-attention:") && failScopePing) {
+        failScopePing = false
+        throw Error("Temporary scope notification failure")
+      }
+      if (String(opts.body).startsWith("## Review status") && failSummary) {
         failSummary = false
         throw Error("Temporary summary write failure")
       }
@@ -135,12 +141,20 @@ test("review lifecycle against simulated GitHub, without models or external writ
   const proposal = { feature: { decision: "proceed" }, split: { decision: "proceed" } }
   const outputs = async () => Object.fromEntries((await readFile(process.env.GITHUB_OUTPUT!, "utf8")).trim().split("\n")
     .map(line => [line.slice(0, line.indexOf("=")), line.slice(line.indexOf("=") + 1)]))
-  const summary = () => comments.find(c => c.body.startsWith("## Widget PR review"))!
-  const intake = () => comments.filter(c => isIntakeComment(c.body)).at(-1)!
+  const summary = () => {
+    const value = comments.find(c => c.body.startsWith("## Review status"))!
+    if (!value) return value
+    assert.equal(value.body.split(statusFooter).length - 1, 1)
+    assert.ok(value.body.replace(/<!--[\s\S]*?-->/g, "").trimEnd().endsWith(statusFooter))
+    return value
+  }
+  const intake = () => comments.find(c => hasStatusIntake(c.body)) || comments.filter(c => isIntakeComment(c.body)).at(-1)!
+  const scopePings = () => comments.filter(c => c.body.startsWith("@") && /<!-- scope-attention:/.test(c.body))
   async function cycle(options: {
     failure?: Failure; invalidStage?: ModelStage; trigger?: Trigger; answers?: (reply: Reply) => ReplyDecision; scope?: unknown; preview?: boolean;
     assessment?: (plan: Plan) => Assessment; during?: () => void; late?: (reply: Reply) => ReplyDecision; afterSeal?: () => void
   } = {}) {
+    t.mock.timers.tick(1000)
     await writeFile(process.env.GITHUB_OUTPUT!, "")
     process.env.GITHUB_RUN_ID = String(++attempt)
     let plan: Plan
@@ -182,7 +196,7 @@ test("review lifecycle against simulated GitHub, without models or external writ
   const reset = () => {
     comments.length = reviews.length = threads.length = 0
     head = "a".repeat(40); base = "b".repeat(40); author = "author"
-    denyApproval = failSummary = draft = closed = false
+    denyApproval = failSummary = failScopePing = draft = closed = false
     resolutionFailure = ""; deniedThreads.clear()
   }
   await t.test("preview has no writes; publication reuses code and repeated verdicts do not duplicate", async () => {
@@ -193,11 +207,27 @@ test("review lifecycle against simulated GitHub, without models or external writ
     await cycle()
     assert.equal(reviews.length, 1)
     assert.equal(reviews[0].state, "APPROVED")
-    assert.match(reviews[0].body, /@review-owner/)
+    assert.equal(reviews[0].body.split("\n\n")[0], "@review-owner merging recommended 🚀")
+    assert.doesNotMatch(reviews[0].body, /code review|Reviewed base:|Please review again/)
+    assert.match(reviews[0].body, /<!-- swamped-review-v1 base:[a-f0-9]{40} -->$/)
     await cycle()
     assert.equal(reviews.length, 1)
   })
-  await t.test("maintainer decisions mention the owner without duplicating a repeated question", async () => {
+  await t.test("legacy review headings remain readable and a base change gets a fresh review", async () => {
+    reset()
+    await cycle()
+    reviews[0].body = "Widget code review\n\nRecommend merge.\n\nReviewed base: `" + base + "`"
+    assert.equal((await snapshot(307)).context.reviews.length, 1)
+    await cycle()
+    assert.equal(reviews.length, 2)
+    await cycle()
+    assert.equal(reviews.length, 2)
+    base = "d".repeat(40)
+    await cycle()
+    assert.equal(reviews.length, 3)
+    assert.match(reviews.at(-1)!.body, new RegExp("base:" + base))
+  })
+  await t.test("implementation questions address the author without maintainer pings or duplicate questions", async () => {
     reset()
     const assessment = (plan: Plan): Assessment => ({
       complete: true, summary: "The maintainer must choose the audio scope.",
@@ -209,15 +239,17 @@ test("review lifecycle against simulated GitHub, without models or external writ
     await cycle({ assessment })
     assert.equal(reviews.length, 1)
     assert.equal(reviews[0].state, "COMMENTED")
-    assert.match(reviews[0].body, /@review-owner\n\nMaintainer decision needed\./)
+    assert.match(reviews[0].body, /^@author\n/)
+    assert.doesNotMatch(reviews[0].body, /@review-owner|Waiting for author|Maintainer decision needed/)
+    assert.doesNotMatch(threads[0].comments.nodes[0].body, /maintainer|@review-owner/)
     assert.equal(threads.length, 1)
     await cycle({ assessment })
     assert.equal(reviews.length, 1)
     assert.equal(threads.length, 1)
     await cycle({ trigger: "ci" })
     assert.equal(reviews.length, 1)
-    assert.match(summary().body, /Status: Maintainer decision needed/)
-    assert.doesNotMatch(summary().body, /@review-owner/)
+    assert.match(summary().body, /Waiting for author/)
+    assert.match(summary().body, /Review questions for @author/)
   })
   for (const status of ["blocking", "needs_evidence"] as const) {
     await t.test(`${status} requests address the author once and notify for a changed question`, async () => {
@@ -231,9 +263,11 @@ test("review lifecycle against simulated GitHub, without models or external writ
       })
       await cycle({ assessment })
       assert.equal(reviews[0].state, status === "blocking" ? "CHANGES_REQUESTED" : "COMMENTED")
-      assert.match(reviews[0].body, /## Your input is needed\n\n@author,/)
-      assert.ok(reviews[0].body.includes(detail))
-      assert.ok(reviews[0].body.includes("Thanks for working through the feedback with us. Just reply here when you’re ready for a follow-up review."))
+      assert.match(reviews[0].body, /^@author\n\n/)
+      assert.doesNotMatch(reviews[0].body, /Waiting for author|Your input is needed|Please (?:answer|address) the following/)
+      assert.doesNotMatch(summary().body, new RegExp(detail.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")))
+      assert.doesNotMatch(reviews[0].body, /code review|Reviewed base:|For a follow-up review/)
+      assert.match(summary().body, status === "needs_evidence" ? /Waiting for author/ : /Changes requested/)
       assert.doesNotMatch(reviews[0].body, /@review-owner/)
       assert.equal(threads.length, 1)
       assert.doesNotMatch(threads[0].comments.nodes[0].body, /@author/)
@@ -241,21 +275,34 @@ test("review lifecycle against simulated GitHub, without models or external writ
       await cycle({ trigger: "ci" })
       assert.equal(reviews.length, 1)
       assert.equal(threads.length, 1)
-      assert.doesNotMatch(summary().body, /@author/)
+      assert.doesNotMatch(summary().body, /^@author/m)
       detail = "Please also verify the power button on battery."
       await cycle({ assessment })
       assert.equal(reviews.length, 2)
       assert.ok(reviews[1].body.includes(detail))
     })
   }
-  await t.test("friendly and legacy intake questions accept replies without duplicating mentions", async () => {
+  await t.test("status questions and legacy intake accept replies without duplicating mentions", async () => {
     for (const legacy of [false, true]) {
       reset()
       const scope = { feature: { decision: "proceed" }, split: { decision: "ask", question: "Split display work?" } }
-      await cycle({ scope })
+      let legacyComment: Comment | undefined
+      if (legacy) {
+        const state = { head, base, feature: "", split: "Split display work?", featureDecision: "open", splitDecision: "open" }
+        legacyComment = add("## Clawdmeter PR intake\n\n@author, Split display work?\n\nPlease reply here.\n\n<!-- intake-v1 " +
+          Buffer.from(JSON.stringify(state)).toString("base64") + " -->", "github-actions[bot]")
+        await cycle({ trigger: "ci" })
+        assert.match(legacyComment.body, /@author, Split display work/)
+        assert.doesNotMatch(legacyComment.body, /Please reply/)
+      } else await cycle({ scope })
       const question = intake()
-      assert.match(question.body, /@author, Split display work\?/)
-      if (legacy) question.body = question.body.replace("## A question before review", "## Clawdmeter PR intake")
+      assert.match(question.body, /### Open questions/)
+      assert.match(question.body, /PR split question for @author/)
+      assert.doesNotMatch(question.body, /Split display work\?/)
+      assert.doesNotMatch(question.body, /Please reply/)
+      assert.equal(scopePings().length, 1)
+      assert.match(scopePings()[0].body, /^@author, Split display work\?/)
+      assert.ok(question.body.includes(`#issuecomment-${scopePings()[0].id}`))
       const body = question.body, updated = question.updated_at
       await cycle({ trigger: "ci" })
       assert.equal(intake().id, question.id)
@@ -266,10 +313,113 @@ test("review lifecycle against simulated GitHub, without models or external writ
       assert.equal(plan.pendingReplies.length, 1)
       assert.equal(reviews.at(-1)?.state, "APPROVED")
       assert.equal(intake().id, question.id)
-      assert.match(intake().body, /^## Ready for code review/)
+      assert.match(intake().body, /Recommend merge/)
+      assert.doesNotMatch(intake().body, /Open questions|Scope: approved/)
       assert.doesNotMatch(intake().body, /@author/)
       assert.equal((await snapshot(307)).context.priorIntake?.splitDecision, "keep")
+      assert.equal(scopePings().length, 1)
     }
+  })
+  await t.test("feature holds edit one status; a new actionable scope pings only once", async () => {
+    reset()
+    const scope = { feature: { decision: "ask", question: "Want notifications?" }, split: { decision: "proceed" } }
+    await cycle({ scope })
+    const id = summary().id
+    assert.equal(comments.length, 2)
+    assert.equal(scopePings().length, 1)
+    add("Put this on hold.", owner)
+    await cycle({ trigger: "comment", answers: () => ({ ...request, feature: "defer" }) })
+    assert.equal(summary().id, id)
+    assert.match(summary().body, /Feature deferred by maintainer/)
+    assert.equal(scopePings().length, 1)
+    head = "c".repeat(40)
+    const changed = { feature: { decision: "ask", question: "Want desktop alerts instead?" }, split: { decision: "proceed" } }
+    await cycle({ trigger: "sync", scope: changed })
+    assert.equal(summary().id, id)
+    assert.match(scopePings().at(-1)!.body, /Want desktop alerts instead/)
+    assert.match(summary().body, /Feature decision for @review-owner/)
+    assert.doesNotMatch(summary().body, /Want notifications/)
+    assert.equal(scopePings().length, 2)
+    await cycle({ trigger: "ci" })
+    await cycle({ trigger: "sync", scope: changed })
+    assert.equal(scopePings().length, 2)
+    assert.equal(comments.filter(c => c.body.startsWith("## Review status")).length, 1)
+    assert.equal(comments.filter(c => isIntakeComment(c.body)).length, 0)
+  })
+  await t.test("a replaced question does not inherit the status comment's older reply window", async () => {
+    reset()
+    await cycle({ scope: { feature: { decision: "ask", question: "Want email?" }, split: { decision: "proceed" } } })
+    const oldReply = add("Approved.", owner)
+    head = "c".repeat(40)
+    await cycle({ trigger: "sync", scope: { feature: { decision: "ask", question: "Want desktop alerts?" }, split: { decision: "proceed" } },
+      answers: () => ({ ...request, feature: "accept" }) })
+    assert.equal(readIntake(summary().body).featureDecision, "open")
+    assert.ok(Date.parse(readIntake(summary().body).questionAt!) > Date.parse(oldReply.created_at))
+    assert.equal(reviews.length, 0)
+  })
+  await t.test("feature approval moves to the author split question with one new notification", async () => {
+    reset()
+    const scope = { feature: { decision: "ask", question: "Want alerts?" }, split: { decision: "ask", question: "Split display work?" } }
+    await cycle({ scope })
+    const id = summary().id
+    add("Approved.", owner)
+    await cycle({ trigger: "comment", answers: () => ({ ...request, feature: "accept" }) })
+    assert.equal(summary().id, id)
+    assert.match(summary().body, /Waiting for the author's scope decision/)
+    assert.doesNotMatch(summary().body, /Want alerts/)
+    assert.equal(scopePings().length, 2)
+    assert.match(scopePings()[1].body, /^@author,/)
+    await cycle({ trigger: "ci" })
+    assert.equal(scopePings().length, 2)
+  })
+  await t.test("a failed scope notification is recovered without another status comment", async () => {
+    reset()
+    failScopePing = true
+    await assert.rejects(cycle({ scope: { feature: { decision: "ask", question: "Want alerts?" }, split: { decision: "proceed" } } }),
+      /Temporary scope notification failure/)
+    const id = summary().id
+    assert.equal(scopePings().length, 0)
+    await cycle({ trigger: "ci" })
+    assert.equal(summary().id, id)
+    assert.equal(scopePings().length, 1)
+    await cycle({ trigger: "ci" })
+    assert.equal(scopePings().length, 1)
+    assert.equal(comments.length, 2)
+  })
+  await t.test("the brief links questions and keeps findings in their review location", async () => {
+    reset()
+    const detail = "Please confirm notifications survive restarting the app."
+    await cycle({ assessment: () => ({ complete: true, summary: detail,
+      includes: ["Desktop task notifications.", "A setting to disable notifications."], findings: [
+        { thread: "", status: "needs_evidence", detail, path: "", line: 0 },
+        { thread: "", status: "highlight", detail: "The setting applies to all connected boards.", path: "", line: 0 },
+      ] }) })
+    const body = summary().body
+    assert.match(body, /^## Review status\n/)
+    assert.match(body, /### Includes\n\n- Desktop task notifications/)
+    assert.match(body, /### Worth noting\n\n- The setting applies to all connected boards/)
+    assert.match(body, /### Open questions\n\n- \[Review questions for @author\]/)
+    assert.ok(body.includes(`#pullrequestreview-${reviews[0].id}`))
+    assert.ok(reviews[0].body.includes(detail))
+    assert.ok(!body.includes(detail))
+    assert.doesNotMatch(body, /Current CI|Status:|PR scope/)
+    const saved = await snapshot(307)
+    assert.equal(saved.outstanding.length, 1)
+    assert.ok(saved.input.threads.includes(saved.outstanding[0].id))
+    await cycle({ assessment: plan => ({ complete: true, summary: "Verified the result.", includes: ["Desktop task notifications."],
+      findings: plan.snapshot.input.threads.map(thread => ({ thread, status: "fixed", detail: "Restart evidence checked.", path: "", line: 0 })) }) })
+    assert.match(summary().body, /✅ \*\*Recommend merge\*\*/)
+    assert.doesNotMatch(summary().body, /Open questions/)
+    assert.equal((await snapshot(307)).outstanding.length, 0)
+  })
+  await t.test("legacy project headings and CI snapshots migrate in place", async () => {
+    reset()
+    const old = add(`## Widget PR review\n\nStatus: Recommend merge\n\nCurrent CI: passed\n\nCode assessment: Recommend merge\nReviewed commit: \`${head}\` · base \`${base}\`\n`, "github-actions[bot]")
+    await cycle({ trigger: "ci" })
+    assert.equal(summary().id, old.id)
+    assert.equal(comments.length, 1)
+    assert.match(summary().body, /✅ \*\*Recommend merge\*\*/)
+    assert.doesNotMatch(summary().body, /Widget PR review|Current CI/)
   })
   await t.test("missed owner approval and author's inline scope answer recover together on a push", async () => {
     reset()
@@ -315,7 +465,7 @@ test("review lifecycle against simulated GitHub, without models or external writ
     add("Please review again.")
     await cycle({ trigger: "comment", scope, answers: () => request })
     assert.equal(reviews.length, 0)
-    assert.match(intake().body, /Want notifications/)
+    assert.equal(readIntake(intake().body).feature, "Want notifications?")
   })
   await t.test("late chatter is accepted, while changed code and substantive late replies notify", async () => {
     reset()
@@ -341,8 +491,10 @@ test("review lifecycle against simulated GitHub, without models or external writ
     await cycle({ trigger: "comment", scope, answers: () => ({ ...request, feature: "accept" }),
       assessment: () => ({ complete: false, summary: "Firmware coverage is incomplete.", findings: [] }) })
     assert.equal((await snapshot(307)).context.priorIntake?.reviewDue, true)
-    assert.match(summary().body, /Status: Review incomplete/)
-    assert.ok(comments.some(c => c.body.includes("@review-owner") && c.body.includes("Firmware coverage")))
+    assert.match(summary().body, /Review incomplete/)
+    assert.ok(comments.some(c => c.body.includes("Firmware coverage") && !c.body.includes("@")))
+    assert.equal(reviews.length, 0)
+    assert.equal(threads.length, 0)
     const count = comments.length
     await notify(307, "Repeated notification")
     assert.equal(comments.length, count)
@@ -351,13 +503,35 @@ test("review lifecycle against simulated GitHub, without models or external writ
     assert.equal(reviews.at(-1)?.state, "APPROVED")
     assert.equal((await snapshot(307)).context.priorIntake?.reviewDue, false)
   })
+  await t.test("incomplete follow-up preserves history without publishing partial findings or pinging anyone", async () => {
+    reset()
+    await cycle()
+    const priorReview = reviews[0].body
+    head = "e".repeat(40)
+    await cycle({ trigger: "review", assessment: () => ({ complete: false, summary: "The binary asset could not be inspected.",
+      findings: [{ thread: "", status: "blocking", detail: "Partial finding must not be posted.", path: "README.md", line: 1 }] }) })
+    assert.equal(reviews.length, 1)
+    assert.equal(reviews[0].body, priorReview)
+    assert.equal(threads.length, 0)
+    assert.match(summary().body, /Review incomplete/)
+    const reports = comments.filter(c => c.body.includes("<!-- review-attention:"))
+    assert.equal(reports.length, 1)
+    assert.doesNotMatch(reports[0].body, /@author|@review-owner/)
+    assert.doesNotMatch(comments.map(c => c.body).join("\n"), /Partial finding must not be posted/)
+    await cycle({ trigger: "ci" })
+    assert.match(summary().body, /Review incomplete/)
+    assert.equal(reviews.length, 1)
+    assert.equal(comments.filter(c => c.body.includes("<!-- review-attention:")).length, 1)
+    await cycle()
+    assert.equal(reviews.at(-1)!.state, "APPROVED")
+  })
   await t.test("publication failures do not acknowledge replies and explicit retries recover", async () => {
     reset()
     add("Please review again.")
     failSummary = true
     await assert.rejects(cycle({ trigger: "comment", answers: () => request }), /Temporary summary/)
     assert.equal(reviews.length, 1)
-    assert.equal(comments.some(c => c.body.startsWith("## Widget PR review")), false)
+    assert.equal(comments.some(c => c.body.startsWith("## Review status")), false)
     await cycle({ trigger: "comment", answers: () => request })
     assert.equal(reviews.length, 1)
     assert.ok(readCursor(summary().body))
@@ -378,7 +552,7 @@ test("review lifecycle against simulated GitHub, without models or external writ
     assert.equal(reviews.length, 1)
     assert.equal(reviews[0].state, "APPROVED")
     assert.deepEqual(threads.map(t => t.isResolved), [false, true, false])
-    assert.match(summary().body, /Status: Recommend merge/)
+    assert.match(summary().body, /Recommend merge/)
     assert.match(summary().body, /Thread cleanup needs attention/)
     assert.ok(summary().body.includes(`#discussion_r${legacy.fullDatabaseId}`))
     const current = await snapshot(307)
@@ -406,12 +580,13 @@ test("review lifecycle against simulated GitHub, without models or external writ
     reset()
     inline("Please verify reconnect.")
     await cycle({ assessment: () => ({ complete: true, summary: "Missing a thread.", findings: [] }) })
-    assert.equal(reviews.at(-1)?.state, "COMMENTED")
+    assert.equal(reviews.length, 0)
     assert.match(summary().body, /Review incomplete/)
     denyApproval = true
     await cycle()
     assert.equal(reviews.at(-1)?.state, "COMMENTED")
-    assert.match(reviews.at(-1)!.body, /approval is disabled/)
+    assert.match(reviews.at(-1)!.body, /@review-owner merging recommended 🚀\n\nThis bot cannot submit an approving review/)
+    assert.doesNotMatch(reviews.at(-1)!.body, /GitHub Actions approval|CI|workflow runs/)
   })
   await t.test("pushes refresh an existing assessment without Opus and show it as historical", async () => {
     reset()
@@ -441,18 +616,21 @@ test("review lifecycle against simulated GitHub, without models or external writ
       resetAt: new Date(Date.now() + 3600_000).toISOString() }
     await cycle({ trigger: "comment", answers: () => ({ ...request, feature: "accept" }), failure })
     assert.equal(reviews.length, 0)
-    assert.match(summary().body, /Status: Review incomplete/)
+    assert.match(summary().body, /Review incomplete/)
     assert.equal(readFailure(summary().body)?.failure.category, "rate_limit")
+    assert.match(summary().body, /Claude rate limit reached/)
+    assert.doesNotMatch(summary().body, /embarrassing|No automatic retry|Please review again/)
+    assert.equal(comments.filter(c => c.body.includes("Well, this is embarrassing")).length, 1)
     assert.equal((await snapshot(307)).context.priorIntake?.featureDecision, "accepted")
     assert.equal((await snapshot(307)).context.priorIntake?.reviewDue, true)
     assert.equal(unhandled((await snapshot(307)).replies, readCursor(summary().body)).length, 1)
-    assert.match(comments.at(-1)!.body, /@review-owner/)
+    assert.doesNotMatch(comments.at(-1)!.body, /@author|@review-owner/)
     assert.match(comments.at(-1)!.body, /Claude reported a rate limit/)
     const count = comments.length
     const cooling = await cycle({ trigger: "comment" })
     assert.deepEqual(cooling.calls, [])
     assert.equal(comments.length, count)
-    assert.match(summary().body, /Status: Review incomplete/)
+    assert.match(summary().body, /Review incomplete/)
     const expired = { ...failure, resetAt: new Date(Date.now() - 1000).toISOString() }
     summary().body = summary().body.replace(/\n<!-- swamped-error -->[\s\S]*?<!-- \/swamped-error -->/,
       failureBlock(head, base, expired))
@@ -481,16 +659,16 @@ test("review lifecycle against simulated GitHub, without models or external writ
     await cycle({ failure: { version: 1, stage: "claude", category: "authentication" } })
     assert.equal(reviews.length, 1)
     await cycle({ trigger: "ci" })
-    assert.match(summary().body, /Status: Review incomplete/)
+    assert.match(summary().body, /Review incomplete/)
     assert.equal(reviews.length, 1)
     head = "c".repeat(40)
     await cycle({ trigger: "sync" })
     await cycle({ trigger: "ci" })
-    assert.match(summary().body, /Status: Review incomplete/)
+    assert.match(summary().body, /Review incomplete/)
     assert.equal(readFailure(summary().body)?.failure.category, "authentication")
     add("Please review again.", owner)
     await cycle({ trigger: "comment", answers: () => request })
-    assert.match(summary().body, /Status: Recommend merge/)
+    assert.match(summary().body, /Recommend merge/)
     assert.equal(readFailure(summary().body), undefined)
   })
   await t.test("retry ending at an intake gate clears failure and stops quota-driven retries", async () => {
@@ -500,7 +678,7 @@ test("review lifecycle against simulated GitHub, without models or external writ
     const scope = { feature: { decision: "ask", question: "Want notifications?" }, split: { decision: "proceed" } }
     await cycle({ trigger: "ci", scope })
     assert.equal(readFailure(summary().body), undefined)
-    assert.match(summary().body, /Status: Waiting for a maintainer feature decision/)
+    assert.match(summary().body, /Waiting for a maintainer feature decision/)
     assert.doesNotMatch(summary().body, /Well, this is embarrassing/)
     const idle = await cycle({ trigger: "ci" })
     assert.deepEqual(idle.calls, [])
@@ -532,7 +710,7 @@ test("review lifecycle against simulated GitHub, without models or external writ
     process.env.GITHUB_RUN_ID = String(++attempt)
     await import(`./notify-run.ts?${++attempt}`)
     const posted = comments.at(-1)!
-    assert.match(posted.body, /@review-owner/)
+    assert.doesNotMatch(posted.body, /@author|@review-owner/)
     assert.match(posted.body, /Well, this is embarrassing/)
     assert.match(posted.body, /Please review again/)
     assert.match(posted.body, /Workflow run/)

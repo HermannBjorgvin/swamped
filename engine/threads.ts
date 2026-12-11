@@ -1,6 +1,6 @@
 import type { Snapshot } from "./freshness.ts"
 import type { Assessment } from "./verdict.ts"
-import { verdictHeading } from "./github.ts"
+import { isSwampedReview } from "./github.ts"
 
 export function resolutionDenied(error: unknown): boolean {
   if (!(error instanceof Error) || !("errors" in error) || !Array.isArray(error.errors)) return false
@@ -16,7 +16,7 @@ export function resolvableThreads(snapshot: Snapshot, review: Assessment) {
     const actor = root?.author
     if (actor?.__typename !== "Bot") return false
     const login = actor.login.replace(/\[bot\]$/, "")
-    const own = login === "github-actions" && root.pullRequestReview?.body.startsWith(verdictHeading + "\n")
+    const own = login === "github-actions" && isSwampedReview(root.pullRequestReview?.body)
     const legacy = process.env.RESOLVE_LEGACY_CLAUDE_THREADS === "true" && login === "claude"
     if (!own && !legacy) return false
     const findings = review.findings.filter(f => f.thread === thread.id)

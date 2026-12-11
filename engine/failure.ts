@@ -60,23 +60,23 @@ export function failureReason(failure?: Failure): string {
   switch (failure?.category) {
     case "rate_limit":
       reason = "Claude reported a rate limit. This can be a usage allowance or temporary throttling; it is not a finding against this pull request."
-      if (failure.resetAt) reason += ` Claude reported a reset at **${failure.resetAt.replace("T", " ").replace(".000Z", " UTC")}**. Retry after that time; capacity may still be shared with other sessions.`
-      else reason += " No reliable reset time was provided. Please retry once capacity is available."
+      if (failure.resetAt) reason += ` Claude reported a reset at **${failure.resetAt.replace("T", " ").replace(".000Z", " UTC")}**. Capacity may still be shared with other sessions after that time.`
+      else reason += " No reliable reset time was provided."
       break
     case "authentication":
-      reason = "Claude rejected the workflow's credentials or access. The maintainer needs to check the Claude authentication setup before retrying."
+      reason = "Claude rejected the workflow's credentials or access."
       break
     case "service":
-      reason = "Claude reported a service error. Please try the review again later."
+      reason = "Claude reported a service error."
       break
     case "turn_limit":
-      reason = "Claude reached the configured turn limit before completing the review. The maintainer needs to check the failed step before retrying."
+      reason = "Claude reached the configured turn limit before completing the review."
       break
     case "invalid_output":
-      reason = "Claude did not return a valid structured response. The maintainer needs to check the failed step before retrying."
+      reason = "Claude did not return a valid structured response."
       break
     default:
-      reason = "The workflow could not complete analysis or publication, and no specific cause could be confirmed. Please check the failed step in the linked run."
+      reason = "The workflow could not complete analysis or publication, and no specific cause could be confirmed."
   }
   return `${intro}${where}\n\n${reason}\n\nNo automatic retry has been started.`
 }
@@ -94,7 +94,15 @@ export function readFailure(body: string): z.infer<typeof savedFailure> | undefi
 }
 export function failureBlock(head: string, base: string, failure: Failure) {
   const state = savedFailure.parse({ head, base, failure })
-  return "\n<!-- swamped-error -->\n\n" + failureReason(failure) +
+  const reasons: Record<Failure["category"], string> = {
+    rate_limit: "Claude rate limit reached.",
+    authentication: "Claude authentication failed.",
+    service: "Claude service error.",
+    turn_limit: "Review turn limit reached.",
+    invalid_output: "Invalid review response.",
+    unknown: "The review could not finish.",
+  }
+  return "\n<!-- swamped-error -->\n\n" + reasons[failure.category] +
     "\n<!-- swamped-failure-v1 " + Buffer.from(JSON.stringify(state)).toString("base64") + " -->\n<!-- /swamped-error -->"
 }
 export const clearFailure = (body: string) => body.replace(/\n<!-- swamped-error -->\n\n[^<]*\n<!-- swamped-failure-v1 [A-Za-z0-9+/=]+ -->\n<!-- \/swamped-error -->(?=\n<!-- review-replies-v1 [A-Za-z0-9+/=]+ -->$|$)/, "")

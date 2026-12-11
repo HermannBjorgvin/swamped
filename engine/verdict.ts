@@ -3,6 +3,7 @@ import { z } from "zod"
 export const assessment = z.object({
   complete: z.boolean(),
   summary: z.string().min(1).max(1500),
+  includes: z.array(z.string().trim().min(1).max(240)).max(4).optional(),
   findings: z.array(
     z.object({
       thread: z.string().max(100),
@@ -30,7 +31,6 @@ export function verdict(input: Input, review: Assessment | null) {
   if (!review) return "Review needed"
   if (!review.complete || input.threads.some(id => !review.findings.some(f => f.thread === id))) return "Review incomplete"
   if (review.findings.some(f => f.status === "blocking")) return "Changes requested"
-  if (review.findings.some(f => f.status === "needs_evidence")) return "Contributor follow-up"
-  if (review.findings.some(f => f.status === "preference")) return "Maintainer decision needed"
+  if (review.findings.some(f => f.status === "needs_evidence" || f.status === "preference")) return "Waiting for author"
   return "Recommend merge"
 }

@@ -10,7 +10,7 @@ flowchart TD
     Queue --> Analyze["Read-only job\naction.yml → engine/run.ts → graph.ts"]
     Analyze --> Handoff["Validated handoff artifact\nNo transcripts or credentials"]
     Handoff --> Publish["Separate write job\nrun.ts → publish.ts\nNo model or Claude token"]
-    Publish --> Comments["Intake question · code review · summary\nVerified bot threads resolved"]
+    Publish --> Comments["Review status brief · linked tagged questions\nCode reviews · verified bot threads resolved"]
     Publish --> CI["GitHub checks reported separately\nMaintainer decides whether to merge"]
 ```
 
@@ -48,11 +48,13 @@ Model aliases follow the operator's available Claude models. `engine/claude.ts` 
 
 ## State and recovery
 
-`engine/graph.ts` uses LangGraph state for one analysis invocation. The authenticated bot comments hold durable intake decisions, handled reply versions and a failure record. Each GitHub event reloads that state; there is no database, scheduled sweep, or suspended runner. This is application state, not a LangGraph checkpoint or a saved Claude session.
+`engine/graph.ts` uses LangGraph state for one analysis invocation. One authenticated **Review status** comment presents the code verdict, a short Includes list, consequential Worth noting highlights, and links under Open questions. Scope questions live in separate comments tagging the decision maker; findings live inline or in the formal review body. Resolved questions disappear from the brief; the original questions and replies remain as conversation history. CI remains in GitHub's checks panel and does not determine the code verdict.
+
+Hidden state in the status holds durable intake decisions, handled reply versions and a failure record. Question markers prevent duplicate posts; a question timestamp prevents replies to an earlier question from approving a replacement. Legacy project-named status comments and standalone intake records remain readable and are migrated in place. Implementation questions go to the author first; nonblocking preferences do not need maintainer arbitration. Formal question reviews contain the author mention and questions without repeating the waiting status. Other formal reviews contain the decision, recipient and any top-level findings; a hidden marker identifies the review and its base revision without a visible heading or commit hash. Legacy review headings remain readable. Top-level findings in the latest formal review require a disposition on follow-up, just like inline threads. Each GitHub event reloads that state; there is no database, scheduled sweep, or suspended runner. This is application state, not a LangGraph checkpoint or a saved Claude session.
 
 `engine/failure.ts` reads protocol fields, never error prose. One confirmed service error gets one retry. Quota, authentication and unknown errors stop analysis. A reliable future quota reset suppresses model calls on that PR until the reset; the next eligible event can retry. No timer schedules a retry. Without a reset time, ask for another review when ready.
 
-The publisher keeps decisions and replies pending on failure, preserves earlier findings, marks the summary **Review incomplete** and mentions the maintainer with a run link. Failed analysis never approves or resolves threads. Infrastructure failures use the separate workflow notifier. Publication rechecks the live head/base and discussion without fetching the source again.
+The publisher keeps decisions and replies pending on failure, preserves earlier findings, marks the summary **Review incomplete** with a short reason and posts a separate, untagged error report with a run link and optional retry instructions. Humour belongs only in that separate report. Incomplete assessments do not create formal reviews or publish partial findings. Failed analysis never approves or resolves threads. Infrastructure failures use the separate workflow notifier. Publication rechecks the live head/base and discussion without fetching the source again.
 
 ## Trust boundary
 

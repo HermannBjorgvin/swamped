@@ -19,7 +19,7 @@ const finding = (status: Assessment["findings"][number]["status"], detail: strin
 test("#297 asks once for board evidence and then accepts the response", async () => {
   assert.equal(
     await outcome({}, { ...clean, findings: [finding("needs_evidence", "Which board revision was tested?")] }),
-    "Contributor follow-up",
+    "Waiting for author",
   )
   assert.equal(await outcome({}, clean), "Recommend merge")
 })
@@ -51,18 +51,18 @@ test("#308 accepts related battery work and asks the contributor for outstanding
   const scope = finding("highlight", "The battery build adds CI time.", "old-split-question")
   const batteryTest = finding("needs_evidence", "Confirm light sleep on battery.")
   const input = { threads: ["old-split-question"] }
-  assert.equal(await outcome(input, { ...clean, findings: [scope, batteryTest] }), "Contributor follow-up")
+  assert.equal(await outcome(input, { ...clean, findings: [scope, batteryTest] }), "Waiting for author")
   assert.equal(await outcome(input, { ...clean, findings: [scope] }), "Recommend merge")
 })
-test("independent contributor work takes priority over a maintainer decision", async () => {
+test("evidence and implementation questions both go to the author", async () => {
   const evidence = finding("needs_evidence", "Verify the supported firmware.")
   const choice = finding("preference", "Should the experimental editor be available by default?")
-  assert.equal(await outcome({}, { ...clean, findings: [evidence, choice] }), "Contributor follow-up")
+  assert.equal(await outcome({}, { ...clean, findings: [evidence, choice] }), "Waiting for author")
 })
-test("#246 routes a product choice to the maintainer", async () => {
+test("implementation choices go to the author first", async () => {
   assert.equal(
     await outcome({}, { ...clean, findings: [finding("preference", "Ship the custom editor?")] }),
-    "Maintainer decision needed",
+    "Waiting for author",
   )
 })
 test("#233 and incomplete inputs cannot produce a clean review", async () => {

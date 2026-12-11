@@ -1,4 +1,4 @@
-import { isIntakeComment, readIntake } from "./intake.ts"
+import { hasStatusIntake, isIntakeComment, readIntake } from "./intake.ts"
 import { courtesy, summaryItems } from "./history.ts"
 import { asksForReview } from "./policy.ts"
 import { Octokit } from "@octokit/rest"
@@ -6,6 +6,7 @@ import { createHash } from "node:crypto"
 import { type Input } from "./verdict.ts"
 import { source as code, type SourceFile } from "./source.ts"
 import { type Reply } from "./replies.ts"
+import { statusHeading } from "./status.ts"
 
 export const api = new Octokit({ auth: process.env.GH_TOKEN || undefined })
 const repository = process.env.GITHUB_REPOSITORY || ""
@@ -14,8 +15,12 @@ const [owner, repo] = repository.split("/")
 export const maintainer = process.env.PR_MAINTAINER || owner
 if (!/^[a-z\d](?:[a-z\d-]{0,37}[a-z\d])?$/i.test(maintainer)) throw Error("Invalid maintainer login")
 export const target = { owner, repo }
-export const heading = `## ${repo} PR review`
-export const verdictHeading = `${repo} code review`
+export const heading = statusHeading
+const legacyHeading = `## ${repo} PR review`
+const legacyVerdictHeading = `${repo} code review`
+// The caller also verifies the bot author. Keep legacy reviews recognizable.
+export const isSwampedReview = (body: string | null | undefined) => !!body &&
+  (body.startsWith(legacyVerdictHeading + "\n") || /\n<!-- swamped-review-v1 base:[a-f0-9]{40} -->$/.test(body))
 export const digest = (data: unknown) => createHash("sha256").update(JSON.stringify(data)).digest("hex")
 
 type Page<T> = { nodes: T[]; pageInfo: { hasNextPage: boolean; endCursor: string } }
@@ -124,16 +129,18 @@ export async function snapshot(number: number, cached?: { files: SourceFile[]; m
   const { files, mergeBase } = checkout
   if (!process.env.GH_TOKEN) gaps.push("Authenticated review-thread data unavailable")
   const summary = comments.find(
-    (c) => c.user?.login === "github-actions[bot]" && c.body?.startsWith(heading + "\n"),
+    (c) => c.user?.login === "github-actions[bot]" &&
+      (c.body?.startsWith(heading + "\n") || c.body?.startsWith(legacyHeading + "\n")),
   )
   const intakeComments = comments.filter((c) =>
     c.user?.login === "github-actions[bot]" && isIntakeComment(c.body),
   )
-  const intake = intakeComments.at(-1)
-  const versions = await commentVersions([summary?.node_id, intake?.node_id])
+  const legacyIntake = intakeComments.at(-1)
+  const versions = await commentVersions([summary?.node_id, legacyIntake?.node_id])
   const botAuthored = (c: typeof summary) => !!c && authoredVersion(
     versions.get(c.node_id), c.body, "github-actions", "Bot",
   )
+  const intake = botAuthored(summary) && hasStatusIntake(summary!.body || "") ? summary : legacyIntake
   const trustedIntake = botAuthored(intake)
   const priorIntake = trustedIntake ? readIntake(intake!.body!) : undefined
   const previous = botAuthored(summary) ? summary!.body || "" : ""
@@ -161,11 +168,17 @@ export async function snapshot(number: number, cached?: { files: SourceFile[]; m
   const outstanding = [...previous.matchAll(/^- \*\*(?:blocking|evidence|preference|issue \(blocking\):|question:|question \(maintainer\):)\*\* .+$/gm)].map(
     (m, i) => ({ id: "previous-" + (i + 1), text: m[0] }),
   )
+  // Top-level findings live in the formal review, not in the status brief.
+  // Require their disposition on the next review just like inline threads.
+  const latestReview = reviews.findLast(r => r.user?.login === "github-actions[bot]" && isSwampedReview(r.body))
+  outstanding.push(...[...(latestReview?.body || "").matchAll(/^- \*\*(?:issue \(blocking\):|question:|question \(maintainer\):)\*\* .+$/gm)]
+    .map((m, i) => ({ id: `review-${latestReview!.id}-${i + 1}`, text: m[0] })))
   const relevantThreads = threads
   const conversation = comments.filter((c) => {
     if (c.id === summary?.id || courtesy(c.body)) return false
     if (c.user?.login !== "github-actions[bot]") return true
     if (/<!-- review-attention:[^>]+ -->$/.test(c.body || "")) return false
+    if (/<!-- scope-attention:[^>]+ -->$/.test(c.body || "")) return false
     // Welcome links can arrive while intake runs; they do not change the review snapshot.
     return !c.body?.startsWith("Thanks for opening this pull request.") &&
       !isIntakeComment(c.body) && !c.body?.startsWith(`## Previous ${repo} PR intake\n`)
@@ -177,7 +190,7 @@ export async function snapshot(number: number, cached?: { files: SourceFile[]; m
     ...outstanding,
     ...legacy.flatMap((c) => summaryItems("comment-" + c.id, c.body || "")),
     ...reviews
-      .filter((r) => r.state === "CHANGES_REQUESTED" && !(r.user?.login === "github-actions[bot]" && r.body?.startsWith(verdictHeading + "\n")))
+      .filter((r) => r.state === "CHANGES_REQUESTED" && !(r.user?.login === "github-actions[bot]" && isSwampedReview(r.body)))
       .flatMap((r) =>
         summaryItems(
           "review-" + r.id,
