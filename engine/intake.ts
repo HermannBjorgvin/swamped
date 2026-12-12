@@ -1,4 +1,5 @@
 import { z } from "zod"
+import { findingDetail, reviewIncludes } from "./verdict.ts"
 
 const legacyIntakeHeading = "## Clawdmeter PR intake"
 const intakeMarker = /\n<!-- intake-v1 ([A-Za-z0-9+/=]+) -->$/
@@ -13,9 +14,11 @@ const decision = z.discriminatedUnion("decision", [
   z.object({ decision: z.literal("proceed") }).strict(),
   z.object({ decision: z.literal("ask"), question: question.min(1) }).strict(),
 ])
-const brief = { includes: z.array(z.string().trim().min(1).max(240)).max(4).optional(),
-  highlights: z.array(z.string().trim().min(1).max(300)).max(3).optional() }
-export const proposal = z.object({ feature: decision, split: decision, ...brief }).strict()
+export const maxHighlights = 3
+export const proposal = z.object({
+  feature: decision, split: decision, includes: reviewIncludes,
+  highlights: z.array(z.string().trim().min(1).max(300)).max(maxHighlights).optional(),
+}).strict()
 export const intakeOutputSchema = z.toJSONSchema(proposal, { target: "draft-7" })
 
 // Keep the persisted intake format compatible; only explicit asks create questions.
@@ -40,7 +43,11 @@ export const replyDecision = replyShape.refine(
   "Progress updates cannot carry intake decisions",
 )
 export type ReplyDecision = z.infer<typeof replyDecision>
-const questions = z.object({ feature: question, split: question, ...brief })
+// Persist both short intake highlights and full code-review findings.
+const questions = z.object({
+  feature: question, split: question, includes: reviewIncludes,
+  highlights: z.array(findingDetail).max(maxHighlights).optional(),
+})
 const record = questions.extend({
   head: z.string().min(1),
   base: z.string().default(""), // Older intake records require fresh classification.

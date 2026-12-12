@@ -412,6 +412,36 @@ test("review lifecycle against simulated GitHub, without models or external writ
     assert.doesNotMatch(summary().body, /Open questions/)
     assert.equal((await snapshot(307)).outstanding.length, 0)
   })
+  await t.test("long review highlights survive publication and CI refresh without a duplicate review", async () => {
+    reset()
+    const notes = [319, 304, 800, 301].map((length, i) => ("Trade-off " + i).padEnd(length, "x"))
+    const assessment = (): Assessment => ({ complete: true, summary: "Verified.",
+      findings: [...notes, notes[0]].map(detail => ({ thread: "", status: "highlight", detail, path: "", line: 0 })) })
+    await cycle({ assessment })
+    const first = summary()
+    assert.equal(reviews[0].state, "APPROVED")
+    assert.deepEqual(readIntake(first.body).highlights, notes.slice(0, 3))
+    assert.ok(first.body.split("<details>")[1].includes(notes[3]))
+    const refreshed = await cycle({ trigger: "ci" })
+    assert.deepEqual(refreshed.calls, [])
+    assert.equal(summary().id, first.id)
+    for (const note of notes) assert.equal(summary().body.split(note).length, 2)
+    assert.equal(reviews.length, 1)
+  })
+  await t.test("large verification details yield room to the encoded status and review link", async () => {
+    reset()
+    const highlight = "An important trade-off.".padEnd(800, "x")
+    await cycle({ assessment: () => ({ complete: true, summary: "Verified.",
+      findings: [
+        { thread: "", status: "highlight", detail: highlight, path: "", line: 0 },
+        ...Array.from({ length: 78 }, (_, i) => ({ thread: "", status: "verified" as const,
+          detail: ("Check " + i).padEnd(800, "x"), path: "", line: 0 })),
+      ] }) })
+    assert.match(summary().body, /See the workflow log/)
+    assert.ok(summary().body.includes(highlight))
+    assert.ok(summary().body.includes("#pullrequestreview-" + reviews[0].id))
+    assert.ok(summary().body.length <= 65000)
+  })
   await t.test("legacy project headings and CI snapshots migrate in place", async () => {
     reset()
     const old = add(`## Widget PR review\n\nStatus: Recommend merge\n\nCurrent CI: passed\n\nCode assessment: Recommend merge\nReviewed commit: \`${head}\` · base \`${base}\`\n`, "github-actions[bot]")
