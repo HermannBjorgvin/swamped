@@ -1,6 +1,6 @@
 import { api, heading, target, maintainer, isSwampedReview, digest } from "./github.ts"
 import { verdict } from "./verdict.ts"
-import { clearIntake, withIntake, sameQuestion, waitingOn, type Intake } from "./intake.ts"
+import { maxHighlights, clearIntake, withIntake, sameQuestion, waitingOn, type Intake } from "./intake.ts"
 import { checkpoint, readCursor } from "./replies.ts"
 import { resolvableThreads, resolutionDenied } from "./threads.ts"
 import { clearFailure, failureBlock, failureReason, readFailure } from "./failure.ts"
@@ -29,14 +29,16 @@ export async function publish(handoff: Handoff, current: Snapshot, canPublish: b
     const { data: pr } = await api.rest.pulls.get({ ...target, pull_number: number })
     return pr.state === "open" && !pr.draft && pr.head.sha === input.sha && pr.base.sha === context.base
   }
-  async function publishSummary(message: string) {
+  function renderSummary(message: string) {
     if (storedScope) {
       message = withIntake(message, storedScope)
       message = withBrief(message, storedScope.includes || [context.title], storedScope.highlights, storedScope.head !== input.sha)
     }
     const replies = readStatus(message) === "Review incomplete" ? [] : current.replies
-    const finish = (body: string) => checkpoint(withFooter(body), replies, readCursor(previous))
-    message = finish(message)
+    return checkpoint(withFooter(message), replies, readCursor(previous))
+  }
+  async function publishSummary(message: string) {
+    message = renderSummary(message)
     if (message.length > 65000) throw Error("Review summary exceeds GitHub comment length")
     console.log(message)
     if (!canPublish) return
@@ -52,7 +54,7 @@ export async function publish(handoff: Handoff, current: Snapshot, canPublish: b
     // without creating another status or losing the original reply window.
     if (storedScope && waitingOn(storedScope) !== "ready") {
       const link = await scopeQuestion()
-      const linked = finish(withQuestions(message, link ? [link] : []))
+      const linked = renderSummary(withQuestions(message, link ? [link] : []))
       if (linked !== message && await currentRevision())
         await api.rest.issues.updateComment({ ...target, comment_id: summaryId!, body: linked })
     }
@@ -202,20 +204,33 @@ export async function publish(handoff: Handoff, current: Snapshot, canPublish: b
     "",
     ...metadata,
   ].filter((s) => s !== undefined).join("\n")
-  const checks = Array.from(verified, (item) => "- " + item).join("\n")
-  let details = checks
-  if (message.length + checks.length >= 64950 && checks) {
-    console.log(checks)
-    details = "See the workflow log for the full verification details."
-  }
+  const notes = [...highlights]
+  const brief = notes.slice(0, maxHighlights)
+  const extra = notes.slice(maxHighlights)
   if (storedScope && review) storedScope = { ...storedScope,
-    includes: review.includes || storedScope.includes || [context.title], highlights: [...highlights] }
-  let summaryBody = withBrief(message + "\n\n" + details + "\n\n</details>",
-    review?.includes || storedScope?.includes || [context.title], [...highlights])
-  if (summaryBody.length > 65000) throw Error("Review exceeds GitHub comment length")
+    includes: review.includes || storedScope.includes, highlights: brief }
+  const checks = [
+    ...Array.from(verified, item => "- " + item),
+    ...(extra.length ? ["", "**Additional highlights**", "", ...extra.map(item => "- " + item)] : []),
+  ].join("\n")
+  // Validate the saved state before posting a formal review. Budget the optional
+  // details against the final comment, including links, cleanup and hidden state.
+  const end = "\n\n</details>"
+  let summaryBody = message + end
+  if (!storedScope) summaryBody = withBrief(summaryBody, review?.includes || [context.title], brief)
+  if (renderSummary(summaryBody).length > 65000) throw Error("Review exceeds GitHub comment length")
+  function withDetails(body: string) {
+    if (!checks) return body
+    let details = checks
+    if (renderSummary(body).length + details.length + 2 > 65000) {
+      console.log(checks)
+      details = "See the workflow log for the full review details."
+    }
+    return body.replace(end, () => "\n\n" + details + end)
+  }
   if (!canPublish) {
     for (const c of inlineComments) console.log(`${c.path}:${c.line} ${c.body}`)
-    await publishSummary(summaryBody)
+    await publishSummary(withDetails(summaryBody))
     return
   }
 
@@ -282,7 +297,7 @@ export async function publish(handoff: Handoff, current: Snapshot, canPublish: b
   const cleanup = unresolved.length ? "\n\n**Thread cleanup needs attention**\n\n" +
     "These findings are addressed, but GitHub denied permission to close their threads. They remain open:\n\n" +
     unresolved.join("\n") : ""
-  await publishSummary(summaryBody + cleanup)
+  await publishSummary(withDetails(summaryBody + cleanup))
 }
 function onRightSide(patch: string, targetLine: number) {
   let right = 0

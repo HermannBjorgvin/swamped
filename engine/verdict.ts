@@ -1,14 +1,17 @@
 import { z } from "zod"
 
+export const findingDetail = z.string().trim().min(1).max(800)
+export const reviewIncludes = z.array(z.string().trim().min(1).max(240)).max(4).optional()
+
 export const assessment = z.object({
   complete: z.boolean(),
   summary: z.string().min(1).max(1500),
-  includes: z.array(z.string().trim().min(1).max(240)).max(4).optional(),
+  includes: reviewIncludes,
   findings: z.array(
     z.object({
       thread: z.string().max(100),
       status: z.enum(["fixed", "justified", "blocking", "needs_evidence", "verified", "highlight", "preference", "nit"]),
-      detail: z.string().min(1).max(800),
+      detail: findingDetail,
       path: z.string().max(300),
       line: z.number().int().nonnegative(),
     }),
