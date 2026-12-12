@@ -34,7 +34,7 @@ jobs:
       issues: read
       checks: read
       statuses: read
-    uses: HermannBjorgvin/swamped/.github/workflows/intake.yml@2b72225cb5b139390cf7fc887353d47760b72ead
+    uses: HermannBjorgvin/swamped/.github/workflows/intake.yml@917870c3d4506f5064024f726340589a483261c4
     with:
       auto_review_all_prs: true
       auto_review_prs: ${{ vars.SWAMPED_AUTO_REVIEW_PRS }}
