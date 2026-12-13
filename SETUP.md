@@ -16,6 +16,8 @@ CI stays in GitHub’s checks panel, including runs awaiting maintainer approval
 
 To leave an existing backlog alone, set `SWAMPED_EXCLUDE_PRS_OPENED_BEFORE` in the example caller, or pass `exclude_prs_opened_before: '2027-01-01'` directly. A PR opened on January 1 (UTC) qualifies. A PR opened on December 31 stays excluded after a push or reopen. A blank date leaves all opening dates eligible.
 
+The review status comment includes a small banner linking to Swamped by default. Set `show_banner: false` under the caller's `with:` to hide the footer. The next published status refresh updates the existing comment in place.
+
 Both the date cutoff and `excluded_prs` (a list of PR numbers) apply to automatic events, comment requests, and manual preview or publish. The optional `resolve_legacy_claude_threads` input allows resolving verified older Claude bot threads. See the [callable workflow](.github/workflows/intake.yml) for the complete interface.
 
 The [root action](action.yml) performs analysis and emits `active`. Its inputs are `pr`, `claude_token` and optionally `trigger`. On an active run it writes `.swamped/.review/handoff.json` for the publisher. The [installation example](examples/pr-review-assistant.yml) calls the reusable workflow so permissions, concurrency, quiet period, and publication work together. For direct action use, supply a clean trusted default-branch workspace on Ubuntu, a read-only job token, and the same timeout as the analysis job. The source fetch supports public GitHub.com repos.

@@ -31,6 +31,7 @@ test("review lifecycle against simulated GitHub, without models or external writ
   })
   process.chdir(scratch)
   process.env.GH_TOKEN = "fixture"
+  delete process.env.SWAMPED_SHOW_BANNER
   process.env.GITHUB_OUTPUT = join(scratch, "outputs")
   process.argv[2] = "307"
   const owner = "review-owner"
@@ -212,6 +213,37 @@ test("review lifecycle against simulated GitHub, without models or external writ
     assert.match(reviews[0].body, /<!-- swamped-review-v1 base:[a-f0-9]{40} -->$/)
     await cycle()
     assert.equal(reviews.length, 1)
+  })
+  await t.test("status refresh migrates the text footer in place and respects show_banner", async () => {
+    reset()
+    await cycle()
+    const legacy = "[Swamped: an agentic workflow for solo maintainers](https://github.com/HermannBjorgvin/swamped)"
+    const original = summary()
+    const id = original.id
+    const withImage = original.body
+    const image = "https://raw.githubusercontent.com/HermannBjorgvin/swamped/main/assets/reed-bed.svg"
+    assert.ok(statusFooter.startsWith("[![Swamped?"))
+    assert.ok(statusFooter.endsWith(`](${image})](https://github.com/HermannBjorgvin/swamped)`))
+    original.body = withImage.replace(statusFooter, legacy)
+    assert.deepEqual((await cycle({ trigger: "ci" })).calls, [])
+    assert.equal(summary().body, withImage)
+    try {
+      process.env.SWAMPED_SHOW_BANNER = "false"
+      await cycle({ trigger: "ci" })
+      const plain = withImage.replace("\n\n" + statusFooter, "")
+      assert.equal(comments[0].body, plain)
+      comments[0].body = withImage.replace(statusFooter, legacy)
+      await cycle({ trigger: "ci" })
+      assert.equal(comments[0].body, plain)
+      process.env.SWAMPED_SHOW_BANNER = "true"
+      await cycle({ trigger: "ci" })
+      assert.equal(summary().body, withImage)
+      assert.equal(summary().id, id)
+      assert.equal(comments.length, 1)
+      assert.equal(reviews.length, 1)
+    } finally {
+      delete process.env.SWAMPED_SHOW_BANNER
+    }
   })
   await t.test("legacy review headings remain readable and a base change gets a fresh review", async () => {
     reset()

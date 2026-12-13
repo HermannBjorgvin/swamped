@@ -1,6 +1,6 @@
 # Swamped
 
-![Swamped — pull request triage for solo maintainers](assets/banner.svg)
+![Swamped? GitHub review workflow for solo maintainers. Runs on your Claude subscription.](assets/banner.svg)
 
 Swamped is the workflow I created for my open source project once I was swamped with the number of pull requests I was getting.
 

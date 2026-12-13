@@ -44,9 +44,13 @@ export function withBrief(body: string, includes: string[] = [], highlights: str
   return clean.replace(statusPattern, line => line + "\n\n<!-- pr-brief -->\n\n" + lines.join("\n") + "\n\n<!-- /pr-brief -->")
 }
 
-export const statusFooter = "[Swamped: an agentic workflow for solo maintainers](https://github.com/HermannBjorgvin/swamped)"
-export function withFooter(body: string) {
-  const clean = body.split("\n\n" + statusFooter).join("")
+const swampedUrl = "https://github.com/HermannBjorgvin/swamped"
+const legacyFooter = `[Swamped: an agentic workflow for solo maintainers](${swampedUrl})`
+const bannerUrl = "https://raw.githubusercontent.com/HermannBjorgvin/swamped/main/assets/reed-bed.svg"
+export const statusFooter = `[![Swamped? GitHub review workflow. Runs on your Claude subscription.](${bannerUrl})](${swampedUrl})`
+export function withFooter(body: string, showBanner = true) {
+  const clean = body.replaceAll("\n\n" + legacyFooter, "").replaceAll("\n\n" + statusFooter, "")
+  if (!showBanner) return clean
   // Failure and reply records must remain terminal for their state readers.
   const terminal = /\n<!-- swamped-failure-v1 [A-Za-z0-9+/=]+ -->\n<!-- \/swamped-error -->(?:\n<!-- review-replies-v1 [A-Za-z0-9+/=]+ -->)?$|\n<!-- review-replies-v1 [A-Za-z0-9+/=]+ -->$/.exec(clean)
   const at = terminal?.index ?? clean.length

@@ -5,6 +5,7 @@ on:
       excluded_prs: { type: string, default: '' }
       maintainer: { type: string, default: '' }
       resolve_legacy_claude_threads: { type: boolean, default: false }
+      show_banner: { type: boolean, default: true }
       pr: { required: true, type: number }
       trigger: { required: true, type: string }
       publish: { required: true, type: boolean }
@@ -84,4 +85,5 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           REVIEW_STAGE: ${{ inputs.publish && 'publish' || 'report' }}
+          SWAMPED_SHOW_BANNER: ${{ inputs.show_banner }}
         run: node run.ts "$PR_NUMBER"

@@ -35,7 +35,8 @@ export async function publish(handoff: Handoff, current: Snapshot, canPublish: b
       message = withBrief(message, storedScope.includes || [context.title], storedScope.highlights, storedScope.head !== input.sha)
     }
     const replies = readStatus(message) === "Review incomplete" ? [] : current.replies
-    return checkpoint(withFooter(message), replies, readCursor(previous))
+    const showBanner = process.env.SWAMPED_SHOW_BANNER !== "false"
+    return checkpoint(withFooter(message, showBanner), replies, readCursor(previous))
   }
   async function publishSummary(message: string) {
     message = renderSummary(message)
