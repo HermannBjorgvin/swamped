@@ -26,7 +26,7 @@ export function schemaDiagnostics(error: z.ZodError) {
 
 export const failureSchema = z.object({
   version: z.literal(1),
-  stage: z.enum(["triage", "intake", "claude", "late"]),
+  stage: z.enum(["triage", "discovery", "intake", "claude", "late"]),
   category: z.enum(["rate_limit", "authentication", "service", "turn_limit", "invalid_output", "unknown"]),
   status: z.number().int().min(100).max(599).optional(),
   resetAt: z.iso.datetime().optional(),
@@ -77,7 +77,7 @@ export function classifyFailure(stage: ModelStage, messages: unknown, now = Date
 }
 
 const responseNames: Record<ModelStage, string> = {
-  triage: "reply-classification", intake: "scope-assessment", claude: "code-review", late: "latest-reply classification",
+  discovery: "label selection", triage: "reply-classification", intake: "scope-assessment", claude: "code-review", late: "latest-reply classification",
 }
 const outputDetails: Record<z.infer<typeof outputReason>, string> = {
   missing_structured_output: "Claude finished without the required structured result.",
@@ -94,7 +94,7 @@ export function invalidOutputReason(failure: Failure) {
 export function failureReason(failure?: Failure): string {
   const intro = "Well, this is embarrassing… the review bot hit a snag."
   const stages: Record<ModelStage, string> = {
-    triage: "reading the conversation", intake: "assessing the scope",
+    discovery: "suggesting labels", triage: "reading the conversation", intake: "assessing the scope",
     claude: "reviewing the code", late: "checking the latest replies",
   }
   const where = failure ? ` It stopped while ${stages[failure.stage]}.` : ""

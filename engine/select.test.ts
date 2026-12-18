@@ -8,7 +8,7 @@ import { api } from "./github.ts"
 test("selects exactly one eligible PR from manual, PR, comment and relay events", async (t) => {
   const directory = await mkdtemp(join(tmpdir(), "review-select-"))
   t.after(() => rm(directory, { recursive: true, force: true }))
-  const keys = ["GITHUB_EVENT_PATH", "GITHUB_OUTPUT", "GITHUB_EVENT_NAME", "AUTO_REVIEW_ALL_PRS", "AUTO_REVIEW_PRS", "EXCLUDED_PRS", "EXCLUDE_PRS_OPENED_BEFORE"] as const
+  const keys = ["SWAMPED_TRIAGE", "GITHUB_EVENT_PATH", "GITHUB_OUTPUT", "GITHUB_EVENT_NAME", "AUTO_REVIEW_ALL_PRS", "AUTO_REVIEW_PRS", "EXCLUDED_PRS", "EXCLUDE_PRS_OPENED_BEFORE"] as const
   const prior = Object.fromEntries(keys.map(key => [key, process.env[key]]))
   t.after(() => {
     for (const key of keys) {
@@ -172,4 +172,19 @@ test("selects exactly one eligible PR from manual, PR, comment and relay events"
     { display_title: "PR 278 pull_request_review_comment 123" }, { event: "pull_request_review" }]) {
     assert.equal((await select("workflow_run", { workflow_run: { ...relay, ...override } })).pr, "")
   }
+  const item = { number: 278, user: contributor }
+  const issue = () => select("issues", { action: "opened", issue: item })
+  process.env.SWAMPED_TRIAGE = "false"
+  assert.equal((await issue()).pr, "")
+  process.env.SWAMPED_TRIAGE = "true"
+  assert.equal((await issue()).trigger, "triage-issue")
+  assert.equal((await issue()).wait, "false")
+  const openedPR = (draft = false) => select("pull_request_target", { action: "opened", pull_request: { ...item, draft } })
+  assert.equal((await openedPR()).trigger, "activity")
+  assert.equal((await openedPR(true)).trigger, "triage-pr")
+  process.env.AUTO_REVIEW_ALL_PRS = "false"
+  assert.equal((await openedPR()).trigger, "triage-pr")
+  assert.equal((await openedPR()).wait, "false")
+  process.env.SWAMPED_TRIAGE = "false"
+  assert.equal((await openedPR()).pr, "")
 })

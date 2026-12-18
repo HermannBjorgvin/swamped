@@ -1,5 +1,6 @@
 import { mkdir, readFile, writeFile, appendFile, rm } from "node:fs/promises"
 import { writePatches } from "./patches.ts"
+import { choices, type Choices, type Suggestions } from "./triage.ts"
 import { snapshot } from "./github.ts"
 import { reconcile, waitingOn, type Intake } from "./intake.ts"
 import { type Assessment } from "./verdict.ts"
@@ -9,14 +10,14 @@ import { readFailure, type Failure } from "./failure.ts"
 import type { Trigger } from "./policy.ts"
 
 export type Plan = {
-  snapshot: Snapshot; prior?: Intake; classify: boolean; forceReview: boolean; pendingReplies: Reply[]; cooldown?: Failure
+  discovery?: Choices; snapshot: Snapshot; prior?: Intake; classify: boolean; forceReview: boolean; pendingReplies: Reply[]; cooldown?: Failure
 }
 export type Handoff = {
-  plan: Plan; validated: Snapshot; review: Assessment | null; scope?: Intake; reuse: boolean; rejection?: string; failure?: Failure
+  suggestions?: Suggestions; plan: Plan; validated: Snapshot; review: Assessment | null; scope?: Intake; reuse: boolean; rejection?: string; failure?: Failure
 }
 export const load = async <T>(path: string): Promise<T> => JSON.parse(await readFile(path, "utf8"))
 export const save = async (path: string, data: unknown) => writeFile(path, JSON.stringify(data, null, 2))
-const output = async (data: Record<string, unknown>) => appendFile(process.env.GITHUB_OUTPUT!,
+export const output = async (data: Record<string, unknown>) => appendFile(process.env.GITHUB_OUTPUT!,
   Object.entries(data).map(([k, v]) => `${k}=${typeof v === "object" ? JSON.stringify(v) : v}\n`).join(""))
 export function makePlan(data: Snapshot, trigger: Trigger): Plan {
   const prior = data.context.priorIntake ?? (!data.intake && data.previous.includes(
@@ -30,22 +31,29 @@ export function makePlan(data: Snapshot, trigger: Trigger): Plan {
   const cooldown = reset && Date.parse(reset) > Date.now() ? failed!.failure : undefined
   // A known quota reset is retried on the next eligible event, never on a timer.
   const retryDue = !!reset && !cooldown
-  const forceReview = retryDue || trigger === "review" || trigger === "activity" && classify || (!prior && !data.previous) || !!(held && classify && trigger === "sync")
+  const linksOnly = !prior && data.previous.includes("<!-- possibly-related -->") &&
+    data.previous.includes("⏳ **Review not requested**")
+  const forceReview = retryDue || trigger === "review" || trigger === "activity" && classify || (!prior && !data.previous) || linksOnly || !!(held && classify && trigger === "sync")
   return { snapshot: data, prior, classify, forceReview, pendingReplies, cooldown }
 }
 export async function prepare(number: number, trigger: Trigger) {
   const data = await snapshot(number)
   const plan = makePlan(data, trigger)
+  // A push or CI event can replace the opening event during the quiet period.
+  if (process.env.SWAMPED_TRIAGE === "true" && data.input.active && !data.previous && !plan.prior &&
+      !plan.cooldown && !data.input.gaps.length && !data.context.ownerAuthored)
+    plan.discovery = await choices(number, data.context.title)
   await mkdir(".review", { recursive: true })
-  for (const file of ["scope-decision.json", "handoff.json"])
+  for (const file of ["scope-decision.json", "handoff.json", "discovery.json"])
     await rm(".review/" + file, { force: true })
   await save(".review/plan.json", plan)
   await output({ active: data.input.active })
   await save(".review/replies.json", { title: data.context.title, intake: plan.prior,
     previous: data.previous, replies: plan.pendingReplies })
   const { files, ...rest } = data.context
-  await save(".review/input.json", { ...rest, code: { head: "source/head", base: "source/base" },
-    ...await writePatches(files) })
+  const input = { ...rest, code: { head: "source/head", base: "source/base" }, ...await writePatches(files) }
+  await save(".review/input.json", input)
+  if (plan.discovery) await save(".review/discovery.json", plan.discovery)
   return plan
 }
 export async function publication(number: number) {
