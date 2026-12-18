@@ -43,15 +43,21 @@ test("one fresh reviewer must receive whole bundles and supported images", async
       assert.equal(options?.persistSession, false)
       const hook: HookCallback = options!.hooks!.PostToolUse![0].hooks[0]
       async function read(path: string, startLine = 1, numLines = 4, type = "text") {
-        await hook({ hook_event_name: "PostToolUse", tool_name: "Read", tool_input: { file_path: path },
+        const response = await hook({ hook_event_name: "PostToolUse", tool_name: "Read", tool_input: { file_path: path },
           tool_response: { type, file: { startLine, numLines } } } as PostToolUseHookInput,
         "tool", { signal: new AbortController().signal })
+        if ("hookSpecificOutput" in response && response.hookSpecificOutput?.hookEventName === "PostToolUse")
+          return response.hookSpecificOutput.additionalContext
       }
-      await read(".review/patch-0.txt")
+      assert.match((await read(".review/input.json"))!, /3 patch bundles and 2 images/)
+      assert.match((await read(".review/patch-0.txt"))!, /Next unread under .review\/: patch-1.txt/)
       await read(".review/patch-1.txt", 4001, 4000)
       await read(".review/patch-1.txt", 4001, 4000)
       await read(".review/source/head/patch-1.txt", 1, 8000)
-      await read(resolve(".review/patch-1.txt"), 1, gap === "lines" || gap === "declined" ? 3999 : 4000)
+      const partial = gap === "lines" || gap === "declined"
+      const progress = await read(resolve(".review/patch-1.txt"), 1, partial ? 3999 : 4000)
+      if (partial) assert.match(progress!, /patch-1.txt from line 4000/)
+      else assert.doesNotMatch(progress!, /patch-1.txt/)
       await read(".review/patch-2.txt")
       for (const image of index.images) await read(".review/" + image, 1, 1, gap === "image" ? "text" : "image")
       yield { type: "result", subtype: "success", is_error: false, num_turns: 25,

@@ -46,7 +46,7 @@ flowchart TD
 
 Model aliases follow the operator's available Claude models. `engine/claude.ts` sets the model, effort and limits. An intake hold never becomes a code review just because somebody asks for one.
 
-`engine/patches.ts` groups adjacent changes by directory in numbered bundles. A review-only Agent SDK `PostToolUse` hook checks returned line ranges for each bundle and successful reads of listed images. Missing input overrides a claimed completion. Reading everything is necessary but Claude must also confirm its assessment is complete. External test requests remain separate from code coverage. Actions logs include aggregate token usage, turns, stop reason and coverage counts without tool contents.
+`engine/patches.ts` groups adjacent changes by directory in numbered bundles. A review-only Agent SDK `PostToolUse` hook checks returned line ranges for each bundle and successful reads of listed images. The hook reports outstanding bundle numbers, offsets and image counts during this same session. Missing input overrides a claimed completion. Reading everything is necessary but Claude must also confirm its assessment is complete. External test requests remain separate from code coverage. Actions logs include aggregate token usage, turns, stop reason and coverage counts without tool contents.
 
 ## State and recovery
 

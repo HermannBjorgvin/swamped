@@ -1,7 +1,7 @@
 import type { HookCallback } from "@anthropic-ai/claude-agent-sdk"
 import type { FileReadOutput } from "@anthropic-ai/claude-agent-sdk/sdk-tools"
 import { writeFile } from "node:fs/promises"
-import { resolve } from "node:path"
+import { basename, resolve } from "node:path"
 import type { SourceFile } from "./source.ts"
 
 type Bundle = { source: string; lines: number; paths: string[] }
@@ -40,13 +40,25 @@ export function trackReads(index: ReviewIndex, cwd: string) {
   const local = (path: string) => resolve(cwd, ".review", path)
   const pending = new Map(index.patches.map(p => [local(p.source), new Uint8Array(p.lines)]))
   const images = new Set(index.images.map(local))
+  // Give the reviewer live progress inside the original session. Only trusted
+  // bundle numbers, line offsets and counts are sent back through the hook.
+  function progress() {
+    const next: string[] = []
+    for (const [path, lines] of pending) {
+      const offset = lines.indexOf(0) + 1
+      next.push(basename(path) + (offset > 1 ? ` from line ${offset}` : ""))
+      if (next.length === 5) break
+    }
+    return `Remaining review inputs: ${pending.size} patch bundles and ${images.size} images.` +
+      (next.length ? ` Next unread under .review/: ${next.join(", ")}.` : "")
+  }
   const hook: HookCallback = async event => {
     if (event.hook_event_name !== "PostToolUse" || event.tool_name !== "Read") return {}
     const path = (event.tool_input as { file_path?: string })?.file_path
     if (typeof path !== "string") return {}
     const key = resolve(cwd, path)
     const response = event.tool_response as FileReadOutput
-    if (response?.type === "image") images.delete(key)
+    const imageRead = response?.type === "image" && images.delete(key)
     const lines = pending.get(key)
     if (lines && response?.type === "text") {
       const { startLine, numLines } = response.file
@@ -55,6 +67,8 @@ export function trackReads(index: ReviewIndex, cwd: string) {
         if (!lines.includes(0)) pending.delete(key)
       }
     }
+    if (lines || imageRead || key === local("input.json"))
+      return { hookSpecificOutput: { hookEventName: "PostToolUse", additionalContext: progress() } }
     return {}
   }
   function report() {
