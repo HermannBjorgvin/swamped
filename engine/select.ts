@@ -1,15 +1,18 @@
 import { appendFile, readFile } from "node:fs/promises"
 import { api, hasReviewRequest, maintainer, target } from "./github.ts"
+import { external } from "./triage.ts"
 import { asksForReview, excluded, openingCutoff, prInList, type Trigger } from "./policy.ts"
 
 const e = JSON.parse(await readFile(process.env.GITHUB_EVENT_PATH!, "utf8"))
 let numbers: number[] = []
-let trigger: Trigger = "review"
+let trigger: Trigger | "triage-issue" | "triage-pr" = "review"
 let commentId = "0"
 let kind = "issue"
 const event = process.env.GITHUB_EVENT_NAME
 let publish = event !== "workflow_dispatch"
-const wait = event === "workflow_dispatch" ? e.inputs?.quiet === true || e.inputs?.quiet === "true"
+const discover = process.env.SWAMPED_TRIAGE === "true" && e.action === "opened" &&
+  external(e.pull_request || e.issue || {})
+let wait = event === "workflow_dispatch" ? e.inputs?.quiet === true || e.inputs?.quiet === "true"
   : !(event === "pull_request_target" && e.action === "review_requested")
 switch (event) {
   case "workflow_dispatch": {
@@ -21,6 +24,11 @@ switch (event) {
     numbers = [Number(pr)]
     break
   }
+  case "issues":
+    if (discover && !e.issue.pull_request) numbers = [e.issue.number]
+    trigger = "triage-issue"
+    wait = false
+    break
   case "pull_request_target":
     numbers = [e.pull_request.number]
     trigger = e.action === "review_requested" ? "review" : e.action === "synchronize" ? "sync" : "activity"
@@ -74,9 +82,9 @@ if (!numbers.every((n) => Number.isSafeInteger(n) && n > 0) || !/^\d+$/.test(com
 // Never fan out or pick an arbitrary PR from an ambiguous association.
 numbers = [...new Set(numbers)]
 if (numbers.length > 1) throw Error("Workflow run matches multiple PRs; dispatch a review for one PR explicitly")
-numbers = numbers.filter(n => !excluded(n))
+if (event !== "issues") numbers = numbers.filter(n => !excluded(n))
 const cutoff = openingCutoff(process.env.EXCLUDE_PRS_OPENED_BEFORE || "")
-if (numbers.length && cutoff !== undefined) {
+if (event !== "issues" && numbers.length && cutoff !== undefined) {
   const createdAt = (event === "pull_request_target" ? e.pull_request.created_at :
     event === "issue_comment" ? e.issue.created_at : undefined) ??
     (await api.rest.pulls.get({ ...target, pull_number: numbers[0] })).data.created_at
@@ -84,7 +92,11 @@ if (numbers.length && cutoff !== undefined) {
   if (!Number.isFinite(opened)) throw Error("Missing PR opening timestamp")
   if (opened < cutoff) numbers = []
 }
-if (numbers.length && event !== "workflow_dispatch" && process.env.AUTO_REVIEW_ALL_PRS !== "true" &&
+if (numbers.length && event === "pull_request_target" && discover && (e.pull_request.draft ||
+    process.env.AUTO_REVIEW_ALL_PRS !== "true" && !prInList(numbers[0], process.env.AUTO_REVIEW_PRS || ""))) {
+  trigger = "triage-pr"
+  wait = false
+} else if (numbers.length && event !== "issues" && event !== "workflow_dispatch" && process.env.AUTO_REVIEW_ALL_PRS !== "true" &&
     !prInList(numbers[0], process.env.AUTO_REVIEW_PRS || "")) {
   const owner = maintainer.toLowerCase()
   if (event === "issue_comment" && e.sender?.type === "User" && e.sender.login.toLowerCase() === owner &&

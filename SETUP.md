@@ -1,9 +1,42 @@
 # Installing Swamped on GitHub.com
 
+## CLI
+
+From the root of a public GitHub.com repository, use Node 22 or newer, Git and an authenticated GitHub CLI with admin access. Until the npm package and first GitHub release are published, run the installer from a trusted Swamped checkout. Use its full commit SHA.
+
+```sh
+installer=/path/to/swamped
+sha=$(git -C "$installer" rev-parse HEAD)
+node "$installer/cli/install.mjs" init --sha "$sha" --dry-run
+node "$installer/cli/install.mjs" init --sha "$sha"
+```
+
+After publication, the equivalent commands use the latest release and pin its full SHA.
+
+```sh
+npx @hermannbjorgvin/swamped init
+npx @hermannbjorgvin/swamped doctor
+npx @hermannbjorgvin/swamped update
+```
+
+Review the plan before accepting. Run `claude setup-token` separately and paste the token only into the GitHub CLI prompt if the secret is missing. The installer creates missing settings and writes two workflow files locally. Automatic reviews and repository-wide bot approvals are separate choices, both off by default on a fresh installation. It never commits or pushes. After merging the files, run `doctor` to check the default branch and settings. Use `update --dry-run` to preview a pin change.
+
+## Triage
+
+Triage is on by default, independent of automatic review. Set the repository Actions variable `SWAMPED_TRIAGE=false` or pass `triage: false` to disable it. Owners, the designated maintainer and bots are skipped. The workflow checks the latest 100 openings and skips triage if more than 20 outside contributions opened in the last 24 hours.
+
+Swamped suggests up to three existing topical labels and up to five **Possibly related** links from issue and PR titles, including closed items. Open Discussions are included when available. PR links stay in Review status. An issue gets one comment only when there are links. Drafts, on-demand PRs and issues use a small Sonnet call. Automatic PR reviews reuse intake.
+
+### Upgrading an existing caller
+
+Compare your caller with [the example](examples/pr-review-assistant.yml). Add the `issues` opened event, `issues: write`, `discussions: read` and the `triage` input. Keep your existing review settings and CI workflow names. Allow `issues` in the caller's event policy before switching pins. Check shared policies manually. Retire standalone triage in the same change to avoid duplicate comments. To roll back, revert the caller and restore the standalone workflow together.
+
+## Manual setup
+
 1. Copy both files from [examples](examples) into your repository's `.github/workflows/`. Keep the relay filename and workflow name as supplied. Replace `RELEASE_SHA` in the assistant workflow with the full published release commit.
 2. Add a repository Actions secret named `CLAUDE_CODE_OAUTH_TOKEN` with your Claude Code setup token. Model calls consume that account's usage. For an organization repository, set the repository variable `SWAMPED_MAINTAINER` to the GitHub login of the person who makes feature decisions. Personal repositories default to the owner.
 3. Create the repository environment `pr-review-quiet` with a **5 minute wait timer** and no reviewer or custom protection gates. Permit the caller workflow to run its GitHub-hosted jobs and grant the token permissions declared in the example.
-4. For a public repository, configure an active **Actions event policy** for `.github/workflows/pr-review-assistant.yml` allowing `pull_request_target`, `issue_comment`, `workflow_run` and `workflow_dispatch`. GitHub's default public-repository policy can block `pull_request_target` before any job starts. Opening a PR and pushing to its branch use that event; a successful manual preview does not test this policy. See [the scoped CLI example below](#allow-the-caller-events).
+4. For a public repository, configure an active **Actions event policy** for `.github/workflows/pr-review-assistant.yml` allowing `issues`, `pull_request_target`, `issue_comment`, `workflow_run` and `workflow_dispatch`. GitHub's default public-repository policy can block `pull_request_target` before any job starts. Opening a PR and pushing to its branch use that event; a successful manual preview does not test this policy. See [the scoped CLI example below](#allow-the-caller-events).
 5. To let Swamped submit formal **Approve** reviews, open **Settings → Actions → General → Workflow permissions** and enable **Allow GitHub Actions to create and approve pull requests**. Keep the default token permissions read-only; Swamped declares its job permissions. With approvals disabled, Swamped still reviews and mentions the maintainer, but posts its merge recommendation as a comment review. This setting does not enable automatic merging.
 6. On the default branch, open **Actions → PR review assistant → Run workflow**. Pick a PR number and **preview**. Inspect the job logs. Choose **publish** on a test PR to check the resulting comments.
 7. Choose how to start intake:
@@ -41,7 +74,7 @@ gh api --method POST "repos/$swamped_repo/actions/policies" --input - <<'JSON'
   "rules": [{
     "type": "restrict_action_events",
     "parameters": {
-      "allowed_events": ["pull_request_target", "issue_comment", "workflow_run", "workflow_dispatch"]
+      "allowed_events": ["issues", "pull_request_target", "issue_comment", "workflow_run", "workflow_dispatch"]
     }
   }]
 }
@@ -67,7 +100,7 @@ CI-completion events can replace an earlier run during the quiet period. A cance
 
 ## Development and first release
 
-Use Node 24. From `engine/`, run `npm ci --ignore-scripts`, `npm run typecheck` and `npm test`. Tests exercise selection, SDK tool permissions and sanitized errors, Git source handling, and the actual LangGraph lifecycle against simulated GitHub data. See [the architecture](ARCHITECTURE.md) for graph nodes, model choices, recovery and candidate previews.
+Use Node 24. Run `npm test` in the repository root for the installer. From `engine/`, run `npm ci --ignore-scripts`, `npm run typecheck` and `npm test`. Tests exercise selection, SDK tool permissions and sanitized errors, Git source handling, and the actual LangGraph lifecycle against simulated GitHub data. See [the architecture](ARCHITECTURE.md) for graph nodes, model choices, recovery and candidate previews.
 
 For the first release, publish this repository as `HermannBjorgvin/swamped`, keep the release candidate’s commit SHA for the caller pin, and run the preview and one publish/reply cycle in a test repository. Verify a fork PR, the quiet timer and the no-permissions relay. Then tag that tested commit and publish the release. If listing the action in Marketplace, choose the Marketplace option when drafting the release and confirm the listing name and agreement in GitHub. Use the tested commit SHA for consumer rollouts. Revert the consumer switch commit to roll back.
 

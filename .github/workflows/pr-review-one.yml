@@ -5,6 +5,7 @@ on:
       excluded_prs: { type: string, default: '' }
       maintainer: { type: string, default: '' }
       resolve_legacy_claude_threads: { type: boolean, default: false }
+      triage: { type: boolean, default: true }
       show_banner: { type: boolean, default: true }
       pr: { required: true, type: number }
       trigger: { required: true, type: string }
@@ -17,6 +18,7 @@ concurrency:
   group: pr-review-assistant-${{ inputs.pr }}
   queue: max
 env:
+  SWAMPED_TRIAGE: ${{ inputs.triage }}
   EXCLUDED_PRS: ${{ inputs.excluded_prs }}
   PR_MAINTAINER: ${{ inputs.maintainer }}
   RESOLVE_LEGACY_CLAUDE_THREADS: ${{ inputs.resolve_legacy_claude_threads }}
@@ -30,6 +32,7 @@ jobs:
       contents: read
       pull-requests: read
       issues: read
+      discussions: read
       checks: read
       statuses: read
       actions: read
@@ -71,7 +74,7 @@ jobs:
       # This job runs trusted publication code only, without a model.
       contents: write
       actions: read
-      issues: read
+      issues: write
       checks: read
       statuses: read
       pull-requests: write

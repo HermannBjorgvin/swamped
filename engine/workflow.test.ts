@@ -39,6 +39,7 @@ test("review lifecycle against simulated GitHub, without models or external writ
   let head = "a".repeat(40), base = "b".repeat(40), author = "author", draft = false, closed = false
   let denyApproval = false, failSummary = false, failScopePing = false
   let resolutionFailure: "" | "forbidden" | "unexpected" = ""
+  const labeled: string[] = []
   const deniedThreads = new Set<string>()
   type Comment = { id: number; node_id: string; user: { login: string }; body: string;
     created_at: string; updated_at: string; editor?: string }
@@ -116,7 +117,10 @@ test("review lifecycle against simulated GitHub, without models or external writ
         failSummary = false
         throw Error("Temporary summary write failure")
       }
-      if (url.endsWith("/reviews")) {
+      if (url.endsWith("/labels")) {
+        labeled.push(...opts.labels as string[])
+        data = []
+      } else if (url.endsWith("/reviews")) {
         if (denyApproval && opts.event === "APPROVE") throw Error("GitHub Actions is not permitted to approve pull requests.")
         const id = ++sequence
         const r = { id, node_id: `review-${id}`, body: String(opts.body), user: { login: "github-actions[bot]" },
@@ -130,7 +134,12 @@ test("review lifecycle against simulated GitHub, without models or external writ
         c.body = String(opts.body); c.editor = "github-actions[bot]"; c.updated_at = time()
         data = c
       } else data = add(String(opts.body), "github-actions[bot]")
-    } else if (url.includes("/actions/runs")) data = { total_count: 0, workflow_runs: [] }
+    } else if (url.includes("/labels?")) data = [{ name: "bug" }]
+    else if (url.includes("/search/issues")) data = { items: [] }
+    else if (url.includes("/issues?")) data = [
+      { number: 307, title: "Repair connection", created_at: time(), user: { login: author, type: "User" } },
+      { number: 3, title: "Connection drops", html_url: "https://github.com/example-org/Widget/issues/3" }]
+    else if (url.includes("/actions/runs")) data = { total_count: 0, workflow_runs: [] }
     else if (url.includes("/comments")) data = structuredClone(comments)
     else if (url.includes("/reviews")) data = structuredClone(reviews)
     else data = { state: closed ? "closed" : "open", draft, title: "Repair connection", body: "A cohesive repair.",
@@ -200,6 +209,35 @@ test("review lifecycle against simulated GitHub, without models or external writ
     denyApproval = failSummary = failScopePing = draft = closed = false
     resolutionFailure = ""; deniedThreads.clear()
   }
+  await t.test("one Sonnet call suggests links and labels, preview stays read-only, and follow-ups keep one status", async () => {
+    reset()
+    process.env.SWAMPED_TRIAGE = "true"
+    const scope = { ...proposal, discovery: { labels: ["bug"], related: [3] } }
+    const before = writes
+    const preview = await cycle({ scope, preview: true })
+    assert.equal(writes, before)
+    assert.deepEqual(preview.calls, ["intake", "claude"])
+    assert.deepEqual(preview.handoff.suggestions?.labels, ["bug"])
+    const published = await cycle({ scope })
+    assert.deepEqual(published.calls, ["intake", "claude"])
+    assert.deepEqual(labeled, ["bug"])
+    assert.ok(summary().body.includes("### Possibly related"))
+    assert.match(summary().body, /Issue #3 — Connection drops/)
+    const id = summary().id
+    await cycle({ trigger: "ci" })
+    await cycle({ trigger: "review" })
+    assert.equal(summary().id, id)
+    assert.equal(summary().body.split("### Possibly related").length, 2)
+    assert.equal(comments.filter(c => c.body.includes("Possibly related")).length, 1)
+    delete process.env.SWAMPED_TRIAGE
+    reset()
+    const disabled = await cycle({ scope })
+    assert.equal(disabled.handoff.suggestions, undefined)
+    assert.doesNotMatch(summary().body, /Possibly related/)
+    reset()
+    writes = 0
+    fetches = 0
+  })
   await t.test("preview has no writes; publication reuses code and repeated verdicts do not duplicate", async () => {
     const before = writes, fetched = fetches
     await cycle({ preview: true })

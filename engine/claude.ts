@@ -2,7 +2,7 @@ import { z } from "zod"
 import { query, type Options, type SDKMessage, type HookCallback, type PermissionResult } from "@anthropic-ai/claude-agent-sdk"
 import { readFile, realpath } from "node:fs/promises"
 import { resolve, sep } from "node:path"
-import { intakeOutputSchema } from "./intake.ts"
+import { discoverySchema, intakeOutputSchema } from "./intake.ts"
 import { batchSchema } from "./replies.ts"
 import { trackReads, type ReviewIndex } from "./patches.ts"
 import { assessment, reviewOutputSchema } from "./verdict.ts"
@@ -17,6 +17,7 @@ export class ModelFailure extends Error {
 }
 
 const stages = {
+  discovery: { model: "sonnet", effort: "low", maxTurns: 4, prompt: "discovery-prompt.md", input: ".review/discovery.json", schema: discoverySchema },
   triage: { model: "haiku", effort: "low", maxTurns: 4, prompt: "reply-prompt.md", input: ".review/replies.json", schema: batchSchema },
   intake: { model: "sonnet", effort: "low", maxTurns: 10, prompt: "intake-prompt.md", input: ".review/input.json", schema: intakeOutputSchema },
   claude: { model: "opus", effort: "medium", prompt: "review-prompt.md", input: ".review/input.json", schema: reviewOutputSchema },
@@ -34,7 +35,7 @@ export function toolPermission(stage: ModelStage, cwd: string) {
       pattern.includes("..") || pattern.includes("\\")))
       return { behavior: "deny", message: "Search patterns must stay within the supplied directory." }
     const config = stages[stage]
-    const narrow = stage === "triage" || stage === "late"
+    const narrow = stage === "discovery" || stage === "triage" || stage === "late"
     const field = tool === "Read" ? "file_path" : "path"
     const requested = input[field] ?? (narrow ? config.input : ".review")
     if (typeof requested !== "string") return { behavior: "deny", message: "A file path is required." }
@@ -69,7 +70,7 @@ export function modelOptions(stage: ModelStage, cwd = process.cwd()): Options {
   return {
     cwd, env, model: config.model, effort: config.effort,
     ...("maxTurns" in config ? { maxTurns: config.maxTurns } : {}),
-    tools: stage === "triage" || stage === "late" ? ["Read", "StructuredOutput"] : ["Read", "Glob", "Grep", "StructuredOutput"],
+    tools: stage === "discovery" || stage === "triage" || stage === "late" ? ["Read", "StructuredOutput"] : ["Read", "Glob", "Grep", "StructuredOutput"],
     hooks: { PreToolUse: [{ hooks: [readBoundary(stage, cwd)] }] },
     allowedTools: [], canUseTool: toolPermission(stage, cwd), permissionMode: "default",
     settingSources: [], skills: [], mcpServers: {}, strictMcpConfig: true, plugins: [], persistSession: false,
@@ -121,12 +122,15 @@ export async function runModel(stage: ModelStage,
     ? trackReads(JSON.parse(await readFile(".review/input.json", "utf8")) as ReviewIndex, process.cwd())
     : undefined
   if (reads) options.hooks = { ...options.hooks, PostToolUse: [{ matcher: "Read", hooks: [reads.hook] }] }
+  const hint = stage === "intake" && process.env.SWAMPED_TRIAGE === "true" &&
+    await realpath(".review/discovery.json").catch(() => undefined)
+    ? " Read .review/discovery.json for a quick selection of labels and possible links as part of intake." : ""
   const correction = retry?.category === "invalid_output"
     ? " The previous attempt failed structured-output validation. Return the required schema using StructuredOutput." +
       (stage === "triage" || stage === "late" ? " Preserve every supplied reply ID exactly once and do not combine progress intent with scope decisions." : "")
     : ""
   try {
-    const output = await consume(stage, invoke({ prompt: `Follow ${config.prompt}. Read ${config.input} and return the required structured result.${correction}`, options }))
+    const output = await consume(stage, invoke({ prompt: `Follow ${config.prompt}. Read ${config.input} and return the required structured result.${hint}${correction}`, options }))
     // Keep the model's own explanation of an obstruction. Schema errors
     // still go to validatedModel, even if the model skipped some inputs.
     if (reads && assessment.safeParse(output).data?.complete) {
