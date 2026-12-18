@@ -1,10 +1,11 @@
 import { z } from "zod"
 import { query, type Options, type SDKMessage, type HookCallback, type PermissionResult } from "@anthropic-ai/claude-agent-sdk"
-import { realpath } from "node:fs/promises"
+import { readFile, realpath } from "node:fs/promises"
 import { resolve, sep } from "node:path"
 import { intakeOutputSchema } from "./intake.ts"
 import { batchSchema } from "./replies.ts"
-import { reviewOutputSchema } from "./verdict.ts"
+import { trackReads, type ReviewIndex } from "./patches.ts"
+import { assessment, reviewOutputSchema } from "./verdict.ts"
 import { InvalidOutput, schemaDiagnostics, classifyFailure, type Failure, type ModelStage } from "./failure.ts"
 
 export class ModelFailure extends Error {
@@ -90,6 +91,18 @@ export async function consume(stage: ModelStage, stream: AsyncIterable<SDKMessag
   } catch {
     // Keep terminal diagnostics if the process throws while shutting down.
     throw new ModelFailure(classifyFailure(stage, [limit, assistant, result]))
+  } finally {
+    if (result) {
+      const number = (n: unknown) => Number.isSafeInteger(n) ? n : undefined
+      const stop = result.stop_reason
+      console.log("Swamped model metrics " + JSON.stringify({ stage,
+        stop: stop && ["end_turn", "tool_use", "max_tokens", "stop_sequence", "pause_turn", "refusal",
+          "model_context_window_exceeded"].includes(stop) ? stop : "unknown",
+        turns: number(result.num_turns), denials: number(result.permission_denials?.length),
+        input: number(result.usage?.input_tokens), output: number(result.usage?.output_tokens),
+        cacheRead: number(result.usage?.cache_read_input_tokens), cacheWrite: number(result.usage?.cache_creation_input_tokens),
+      }))
+    }
   }
   if (!result || result.is_error || result.subtype !== "success")
     throw new ModelFailure(classifyFailure(stage, [limit, assistant, result]))
@@ -104,21 +117,36 @@ export async function runModel(stage: ModelStage,
   const config = stages[stage]
   const options = modelOptions(stage)
   if (!options.env?.CLAUDE_CODE_OAUTH_TOKEN) throw new ModelFailure({ version: 1, stage, category: "authentication" })
+  const reads = stage === "claude"
+    ? trackReads(JSON.parse(await readFile(".review/input.json", "utf8")) as ReviewIndex, process.cwd())
+    : undefined
+  if (reads) options.hooks = { ...options.hooks, PostToolUse: [{ matcher: "Read", hooks: [reads.hook] }] }
   const correction = retry?.category === "invalid_output"
     ? " The previous attempt failed structured-output validation. Return the required schema using StructuredOutput." +
       (stage === "triage" || stage === "late" ? " Preserve every supplied reply ID exactly once and do not combine progress intent with scope decisions." : "")
     : ""
   try {
-    return await consume(stage, invoke({ prompt: `Follow ${config.prompt}. Read ${config.input} and return the required structured result.${correction}`, options }))
+    const output = await consume(stage, invoke({ prompt: `Follow ${config.prompt}. Read ${config.input} and return the required structured result.${correction}`, options }))
+    // Keep the model's own explanation of an obstruction. Schema errors
+    // still go to validatedModel, even if the model skipped some inputs.
+    if (reads && assessment.safeParse(output).data?.complete) {
+      const { unreadBundles, unreadImages } = reads.report()
+      if (unreadBundles || unreadImages) return { complete: false, findings: [],
+        summary: [unreadBundles && `The reviewer missed all or part of ${unreadBundles} patch bundle${unreadBundles === 1 ? "" : "s"}.`,
+          unreadImages && `The reviewer missed ${unreadImages} image${unreadImages === 1 ? "" : "s"}.`].filter(Boolean).join(" ") }
+    }
+    return output
   } catch (error) {
     if (error instanceof ModelFailure) throw error
     throw new ModelFailure({ version: 1, stage, category: "unknown" })
+  } finally {
+    if (reads) console.log("Swamped input coverage " + JSON.stringify(reads.report()))
   }
 }
 
 export const claude = { run: (stage: ModelStage, retry?: Failure) => runModel(stage, query, retry) }
 
-// One budget across SDK failures and application validation: at most two calls.
+// Code review gets one fresh session. Only the short classification stages may retry.
 // Persist only typed reasons; model prose and validation messages may contain PR data.
 export async function validatedModel<T>(stage: ModelStage, accept: (value: unknown) => T): Promise<T> {
   let retry: Failure | undefined
@@ -133,7 +161,7 @@ export async function validatedModel<T>(stage: ModelStage, accept: (value: unkno
       else throw error
       failure = { ...failure, attempts: attempt }
       console.warn("Swamped model attempt failed: " + JSON.stringify(failure))
-      if (attempt === 2 || !["service", "invalid_output"].includes(failure.category)) throw new ModelFailure(failure)
+      if (stage === "claude" || attempt === 2 || !["service", "invalid_output"].includes(failure.category)) throw new ModelFailure(failure)
       retry = failure
       await new Promise(resolve => setTimeout(resolve, 1000))
     }

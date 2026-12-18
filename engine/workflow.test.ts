@@ -545,6 +545,16 @@ test("review lifecycle against simulated GitHub, without models or external writ
     assert.equal(reviews.length, before)
     assert.ok(comments.some(c => c.body.includes("after validation")))
   })
+  await t.test("an invalid or failed code review stops after one attempt", async () => {
+    for (const failure of [undefined, { version: 1, stage: "claude", category: "service" } as const]) {
+      reset()
+      const result = await cycle({ failure, invalidStage: "claude", invalidOnce: true })
+      assert.deepEqual(result.calls, ["intake", "claude"])
+      assert.equal(result.handoff.failure?.attempts, 1)
+      assert.match(summary().body, /Review incomplete/)
+      assert.equal(reviews.length, 0)
+    }
+  })
   await t.test("incomplete reviews retain due state, notify once, and a plain request recovers", async () => {
     reset()
     const scope = { feature: { decision: "ask", question: "Want notifications?" }, split: { decision: "proceed" } }
@@ -713,8 +723,8 @@ test("review lifecycle against simulated GitHub, without models or external writ
       assert.equal(failed.handoff.failure?.category, "invalid_output")
       assert.equal(failed.handoff.failure?.stage, stage)
       assert.equal(failed.handoff.failure?.reason, "schema_validation")
-      assert.equal(failed.handoff.failure?.attempts, 2)
-      assert.equal(failed.calls.filter(s => s === stage).length, 2)
+      assert.equal(failed.handoff.failure?.attempts, stage === "claude" ? 1 : 2)
+      assert.equal(failed.calls.filter(s => s === stage).length, stage === "claude" ? 1 : 2)
       assert.equal(reviews.length, 0)
     })
   }

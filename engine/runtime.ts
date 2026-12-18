@@ -1,4 +1,5 @@
 import { mkdir, readFile, writeFile, appendFile, rm } from "node:fs/promises"
+import { writePatches } from "./patches.ts"
 import { snapshot } from "./github.ts"
 import { reconcile, waitingOn, type Intake } from "./intake.ts"
 import { type Assessment } from "./verdict.ts"
@@ -43,9 +44,8 @@ export async function prepare(number: number, trigger: Trigger) {
   await save(".review/replies.json", { title: data.context.title, intake: plan.prior,
     previous: data.previous, replies: plan.pendingReplies })
   const { files, ...rest } = data.context
-  for (const [i, file] of files.entries()) await writeFile(`.review/patch-${i}.txt`, file.patch || "(No text patch)")
   await save(".review/input.json", { ...rest, code: { head: "source/head", base: "source/base" },
-    files: files.map(({ patch, ...f }, i) => ({ ...f, source: `patch-${i}.txt` })) })
+    ...await writePatches(files) })
   return plan
 }
 export async function publication(number: number) {
