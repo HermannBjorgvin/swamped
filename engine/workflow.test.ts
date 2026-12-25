@@ -723,8 +723,9 @@ test("review lifecycle against simulated GitHub, without models or external writ
       assert.equal(failed.handoff.failure?.category, "invalid_output")
       assert.equal(failed.handoff.failure?.stage, stage)
       assert.equal(failed.handoff.failure?.reason, "schema_validation")
-      assert.equal(failed.handoff.failure?.attempts, stage === "claude" ? 1 : 2)
-      assert.equal(failed.calls.filter(s => s === stage).length, stage === "claude" ? 1 : 2)
+      const attempts = { triage: 4, late: 4, intake: 2, claude: 1 }[stage]
+      assert.equal(failed.handoff.failure?.attempts, attempts)
+      assert.equal(failed.calls.filter(s => s === stage).length, attempts)
       assert.equal(reviews.length, 0)
     })
   }
@@ -738,17 +739,17 @@ test("review lifecycle against simulated GitHub, without models or external writ
     assert.equal(unhandled((await snapshot(307)).replies, readCursor(summary().body)).length, 0)
     assert.equal(comments.filter(c => c.body.includes("review-attention:")).length, 0)
   })
-  await t.test("two invalid reply classifications publish one report and keep the reply pending", async () => {
+  await t.test("four invalid reply classifications publish one report and keep the reply pending", async () => {
     reset()
     add("Battery testing is complete.")
     const result = await cycle({ trigger: "comment", invalidStage: "triage" })
-    assert.deepEqual(result.calls, ["triage", "triage"])
+    assert.deepEqual(result.calls, ["triage", "triage", "triage", "triage"])
     assert.equal(reviews.length, 0)
     assert.equal(unhandled((await snapshot(307)).replies, readCursor(summary().body)).length, 1)
     assert.match(summary().body, /Invalid reply-classification response/)
     const reports = comments.filter(c => c.body.includes("review-attention:"))
     assert.equal(reports.length, 1)
-    assert.match(reports[0].body, /One automatic retry was attempted/)
+    assert.match(reports[0].body, /3 automatic retries were attempted/)
     assert.doesNotMatch(reports[0].body, /@/)
   })
   await t.test("a failed follow-up retains old findings and cannot restore a merge status on CI", async () => {
