@@ -31,7 +31,7 @@ export const failureSchema = z.object({
   status: z.number().int().min(100).max(599).optional(),
   resetAt: z.iso.datetime().optional(),
   reason: outputReason.optional(),
-  attempts: z.union([z.literal(1), z.literal(2)]).optional(),
+  attempts: z.number().int().min(1).max(4).optional(),
   validation: z.array(schemaIssue).max(5).optional(),
 }).strict()
 export type Failure = z.infer<typeof failureSchema>
@@ -120,9 +120,10 @@ export function failureReason(failure?: Failure): string {
     default:
       reason = "The workflow could not complete analysis or publication, and no specific cause could be confirmed."
   }
-  const retry = failure?.attempts === 2
-    ? "One automatic retry was attempted. No further retry is scheduled."
-    : "No automatic retry has been started."
+  const retries = (failure?.attempts ?? 1) - 1
+  const retry = retries === 0 ? "No automatic retry has been started."
+    : (retries === 1 ? "One automatic retry was attempted." : `${retries} automatic retries were attempted.`) +
+      " No further retry is scheduled."
   return `${intro}${where}\n\n${reason}\n\n${retry}`
 }
 

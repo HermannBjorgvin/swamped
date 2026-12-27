@@ -101,7 +101,13 @@ test("invalid-output diagnostics and retry history survive state serialization",
     assert.doesNotMatch(block, /embarrassing/)
   }
   assert.equal(failureSchema.safeParse({ version: 1, stage: "triage", category: "invalid_output", reason: "private-text" }).success, false)
-  assert.equal(failureSchema.safeParse({ version: 1, stage: "triage", category: "invalid_output", attempts: 3 }).success, false)
+  for (const attempts of [3, 4]) {
+    const failure = failureSchema.parse({ version: 1, stage: "triage", category: "invalid_output", attempts })
+    const block = failureBlock("a".repeat(40), "b".repeat(40), failure)
+    assert.deepEqual(readFailure(block)?.failure, failure)
+    assert.ok(failureReason(failure).includes(`${attempts - 1} automatic retries were attempted.`))
+  }
+  assert.equal(failureSchema.safeParse({ version: 1, stage: "triage", category: "invalid_output", attempts: 5 }).success, false)
 })
 
 

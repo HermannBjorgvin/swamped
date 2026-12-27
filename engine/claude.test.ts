@@ -59,8 +59,13 @@ test("every tool call passes a native PreToolUse boundary, including auto-approv
     assert.equal((await permit("Glob", { path: ".review", pattern })).behavior, "deny")
   assert.equal((await permit("Glob", { path: ".review/source", pattern: "**/*.ts" })).behavior, "allow")
   assert.equal((await permit("Grep", { path: ".review", glob: "../../*", pattern: "token" })).behavior, "deny")
-  for (const stage of ["triage", "late"] as const)
-    assert.equal((await toolPermission(stage, cwd)("Read", { file_path: ".review/source/head/code.ts" })).behavior, "deny")
+  for (const stage of ["triage", "late", "discovery"] as const) {
+    const classify = toolPermission(stage, cwd)
+    assert.deepEqual(modelOptions(stage).tools, ["StructuredOutput"])
+    assert.equal((await classify("StructuredOutput", {})).behavior, "allow")
+    for (const tool of ["Read", "Glob", "Grep", "Bash"])
+      assert.equal((await classify(tool, { file_path: ".review/replies.json", path: ".review" })).behavior, "deny")
+  }
   const hook = readBoundary("claude", cwd)
   const input = { hook_event_name: "PreToolUse", tool_name: "Read", tool_input: { file_path: "../secret" } } as PreToolUseHookInput
   const result = await hook(input, "tool-1", { signal: new AbortController().signal })
@@ -89,7 +94,25 @@ test("SDK child has no GitHub credentials, project settings, connectors or shell
   }
 })
 
-test("one retry budget covers SDK and validation failures without retrying quota or auth", async t => {
+test("denial diagnostics expose only known tool names", async t => {
+  const logs: string[] = []
+  t.mock.method(console, "log", (message: string) => logs.push(message))
+  const denied = ["Read", "private-tool"].map(tool_name => ({ tool_name, tool_input: { body: "private-body" } }))
+  await consume("triage", stream([{ type: "result", subtype: "success", permission_denials: denied, structured_output: {} }]))
+  assert.match(logs[0], /"deniedTools":\["Read","other"\]/)
+  assert.doesNotMatch(logs[0], /private/)
+})
+
+test("Haiku receives replies directly and shares four attempts across SDK and validation failures", async t => {
+  const cwd = process.cwd()
+  const dir = await mkdtemp(join(tmpdir(), "swamped-replies-"))
+  process.chdir(dir)
+  t.after(async () => { process.chdir(cwd); await rm(dir, { recursive: true }) })
+  await mkdir(".review")
+  const body = "*Posted by an agent with input from me*\n\nPlease review again"
+  const input = JSON.stringify({ previous: "private-content", replies: [{ id: "message", body }] })
+  await writeFile(".review/replies.json", input)
+  await writeFile(".review/late-replies.json", JSON.stringify({ replies: [{ id: "late", body }] }))
   const old = process.env.CLAUDE_CODE_OAUTH_TOKEN
   process.env.CLAUDE_CODE_OAUTH_TOKEN = "fixture-token"
   const logs: string[] = []
@@ -100,7 +123,11 @@ test("one retry budget covers SDK and validation failures without retrying quota
   async function scenario(events: unknown[], expectedCalls: number, category?: string, reason?: string) {
     let calls = 0
     const mock = t.mock.method(claude, "run", async (stage: ModelStage, retry?: Failure) => runModel(stage, args => {
-      if (retry?.category === "invalid_output") assert.match(args.prompt as string, /previous attempt failed structured-output validation/)
+      assert.equal(args.prompt, input)
+      assert.equal(args.options?.model, "haiku")
+      assert.match(args.options?.systemPrompt as string, /top-level replies array/)
+      assert.doesNotMatch(args.options?.systemPrompt as string, /private-content/)
+      if (retry?.category === "invalid_output") assert.match(args.options?.systemPrompt as string, /previous attempt failed structured-output validation/)
       return stream([events[Math.min(calls++, events.length - 1)]])
     }, retry))
     try {
@@ -116,15 +143,22 @@ test("one retry budget covers SDK and validation failures without retrying quota
     } finally { mock.mock.restore() }
   }
   try {
+    await runModel("late", args => {
+      assert.deepEqual(JSON.parse(args.prompt as string).replies, [{ id: "late", body }])
+      assert.deepEqual(args.options?.tools, ["StructuredOutput"])
+      return stream([success])
+    })
     await scenario([missing, success], 2)
-    await scenario([missing], 2, "invalid_output", "missing_structured_output")
+    await scenario([missing, missing, missing, success], 4)
+    await scenario([missing], 4, "invalid_output", "missing_structured_output")
     await scenario([{ ...success, structured_output: { private: "private-content @someone" } }, success], 2)
-    await scenario([{ ...success, structured_output: {} }], 2, "invalid_output", "schema_validation")
-    await scenario([{ type: "result", subtype: "error_max_structured_output_retries", is_error: true }], 2,
+    await scenario([{ ...success, structured_output: {} }], 4, "invalid_output", "schema_validation")
+    await scenario([{ type: "result", subtype: "error_max_structured_output_retries", is_error: true }], 4,
       "invalid_output", "structured_output_retries_exhausted")
     await scenario([{ type: "result", is_error: true, api_error_status: 529 }, success], 2)
     // Mixed failures must not multiply retries across layers.
-    await scenario([{ type: "result", is_error: true, api_error_status: 529 }, missing, success], 2,
+    await scenario([{ type: "result", is_error: true, api_error_status: 529 }, missing, success], 3)
+    await scenario([missing, { type: "result", is_error: true, api_error_status: 529 }, missing, missing, success], 4,
       "invalid_output", "missing_structured_output")
     await scenario([missing, { type: "result", is_error: true, api_error_status: 429 }], 2, "rate_limit")
     for (const [status, category] of [[401, "authentication"], [429, "rate_limit"], [400, "unknown"]])
@@ -148,10 +182,10 @@ test("reply coverage and inconsistent decisions have distinct diagnostics; progr
     await assert.rejects(validatedModel("triage", value => decisions(value, [reply])), (e: unknown) => {
       assert.ok(e instanceof ModelFailure)
       assert.equal(e.failure.reason, reason)
-      assert.equal(e.failure.attempts, 2)
+      assert.equal(e.failure.attempts, 4)
       return true
     })
-    assert.equal(mock.mock.callCount(), 2)
+    assert.equal(mock.mock.callCount(), 4)
     mock.mock.restore()
   }
   const mock = t.mock.method(claude, "run", async () => ({}))
