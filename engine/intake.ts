@@ -15,8 +15,12 @@ const decision = z.discriminatedUnion("decision", [
   z.object({ decision: z.literal("ask"), question: question.min(1) }).strict(),
 ])
 export const maxHighlights = 3
+export const picks = z.object({
+  labels: z.array(z.string()).max(3), related: z.array(z.number().int().positive()).max(5),
+}).strict()
+export const discoverySchema = z.toJSONSchema(picks, { target: "draft-7" })
 export const proposal = z.object({
-  feature: decision, split: decision, includes: reviewIncludes,
+  discovery: picks.optional(), feature: decision, split: decision, includes: reviewIncludes,
   highlights: z.array(z.string().trim().min(1).max(300)).max(maxHighlights).optional(),
 }).strict()
 export const intakeOutputSchema = z.toJSONSchema(proposal, { target: "draft-7" })

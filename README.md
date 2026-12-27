@@ -10,6 +10,8 @@ I guess it's similar to Code Rabbit but uses my Claude setup token and built wit
 
 Feel free to use it or not or create a pull requests or fork it, not really thinking about it for others but wanted to allow anyone to use it if they felt it was useful in their case.
 
+[Install Swamped](SETUP.md) with `swamped init`. New contributions get lightweight triage by default. **Possibly related** links appear in the PR status or in one issue comment when there’s a useful match.
+
 ## When a PR lands
 
 ```mermaid

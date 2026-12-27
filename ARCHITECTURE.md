@@ -14,6 +14,12 @@ flowchart TD
     Publish --> CI["GitHub checks reported separately\nMaintainer decides whether to merge"]
 ```
 
+## Triage on opening
+
+`select.ts` routes new issues, drafts and on-demand PRs through `standalone.ts`. Sonnet gets one bounded metadata file and no contributor checkout. For a PR entering automatic review, the intake node makes the same choices in its existing call. Pushes or CI events that replace the opening event can still pick up triage on first intake.
+
+`triage.ts` fetches candidate titles and existing topical labels. The model can only select supplied identifiers. Trusted code builds escaped links, checks labels again and publishes through the normal handoff. A links-only status is reusable by later intake and never counts as a completed review. Triage does not decide scope, opt a PR into review or change the verdict.
+
 ## Analysis graph
 
 ```mermaid

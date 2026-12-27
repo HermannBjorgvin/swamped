@@ -17,6 +17,8 @@ on:
         required: false
         type: boolean
         default: false
+  issues:
+    types: [opened]
   pull_request_target:
     types: [opened, reopened, ready_for_review, synchronize, review_requested]
   issue_comment:
@@ -31,11 +33,13 @@ jobs:
       actions: read
       contents: write
       pull-requests: write
-      issues: read
+      issues: write
+      discussions: read
       checks: read
       statuses: read
     uses: HermannBjorgvin/swamped/.github/workflows/intake.yml@RELEASE_SHA
     with:
+      triage: ${{ vars.SWAMPED_TRIAGE != 'false' }}
       auto_review_all_prs: ${{ vars.SWAMPED_AUTO_REVIEW_ALL_PRS == 'true' }}
       auto_review_prs: ${{ vars.SWAMPED_AUTO_REVIEW_PRS }}
       exclude_prs_opened_before: ${{ vars.SWAMPED_EXCLUDE_PRS_OPENED_BEFORE }}

@@ -1,3 +1,4 @@
+import { addLabels, withRelated } from "./triage.ts"
 import { api, heading, target, maintainer, isSwampedReview, digest } from "./github.ts"
 import { verdict } from "./verdict.ts"
 import { maxHighlights, clearIntake, withIntake, sameQuestion, waitingOn, type Intake } from "./intake.ts"
@@ -34,6 +35,7 @@ export async function publish(handoff: Handoff, current: Snapshot, canPublish: b
       message = withIntake(message, storedScope)
       message = withBrief(message, storedScope.includes || [context.title], storedScope.highlights, storedScope.head !== input.sha)
     }
+    message = withRelated(message, previous, handoff.suggestions)
     const replies = readStatus(message) === "Review incomplete" ? [] : current.replies
     const showBanner = process.env.SWAMPED_SHOW_BANNER !== "false"
     return checkpoint(withFooter(message, showBanner), replies, readCursor(previous))
@@ -110,6 +112,8 @@ export async function publish(handoff: Handoff, current: Snapshot, canPublish: b
       ? "Feature deferred by maintainer" : "Waiting for a maintainer feature decision"
     return state.splitDecision === "splitting" ? "Waiting for revised scope" : "Waiting for the author's scope decision"
   }
+  if (canPublish && handoff.suggestions && await currentRevision())
+    await addLabels(number, handoff.suggestions.labels)
   if (!handoff.failure && (reuse || (!scope && pending))) {
     await refresh(pending ? holdStatus(prior) : prior?.reviewDue ? "Awaiting fresh code review" : undefined)
     return

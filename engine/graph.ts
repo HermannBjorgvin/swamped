@@ -2,7 +2,8 @@ import { Annotation, END, START, StateGraph } from "@langchain/langgraph"
 import { validatedModel, ModelFailure } from "./claude.ts"
 import { snapshot, maintainer } from "./github.ts"
 import { prepare, save, type Plan, type Handoff } from "./runtime.ts"
-import { proposalQuestions, reconcile, waitingOn, type Intake } from "./intake.ts"
+import { selectSuggestions, type Suggestions } from "./triage.ts"
+import { proposal, proposalQuestions, reconcile, waitingOn, type Intake } from "./intake.ts"
 import { decisions, applyReplies, type Decisions } from "./replies.ts"
 import { assessment, type Assessment } from "./verdict.ts"
 import { addedReplies, meaningful, invalidation, type Snapshot } from "./freshness.ts"
@@ -12,6 +13,7 @@ import type { Trigger } from "./policy.ts"
 const State = Annotation.Root({
   number: Annotation<number>(), trigger: Annotation<Trigger>(), plan: Annotation<Plan>(),
   replies: Annotation<Decisions>(), reviewNeeded: Annotation<boolean>(),
+  suggestions: Annotation<Suggestions | undefined>(),
   questions: Annotation<Pick<Intake, "feature" | "split" | "includes" | "highlights">>(),
   scope: Annotation<Intake | undefined>(), review: Annotation<Assessment | null>(),
   validated: Annotation<Snapshot>(), rejection: Annotation<string | undefined>(),
@@ -38,7 +40,10 @@ export const graph = new StateGraph(State)
   })))
   .addNode("choose_work", ({ plan, replies }) => ({ reviewNeeded: plan.forceReview ||
     replies.some(r => r.intent === "review") || plan.pendingReplies.some(r => r.state === "CHANGES_REQUESTED") }))
-  .addNode("assess_scope", async () => model("intake", value => ({ questions: proposalQuestions(value) })))
+  .addNode("assess_scope", async ({ plan }) => model("intake", value => {
+    const scope = proposal.parse(value)
+    return { questions: proposalQuestions(scope), suggestions: selectSuggestions(plan.discovery, scope.discovery) }
+  }))
   .addNode("apply_decisions", async ({ plan, questions, replies }) => {
     const scope = questions || plan.prior
     if (!scope) throw Error("Missing intake assessment")
@@ -63,8 +68,8 @@ export const graph = new StateGraph(State)
         ? "New review input or a maintainer decision arrived during analysis." : undefined }
     })
   })
-  .addNode("finish", async ({ plan, validated, scope, review, rejection, failure }) => {
-    const handoff: Handoff = { plan, validated, scope, review, rejection, failure, reuse: !scope }
+  .addNode("finish", async ({ plan, validated, scope, review, rejection, failure, suggestions }) => {
+    const handoff: Handoff = { plan, validated, scope, review, rejection, failure, suggestions, reuse: !scope }
     await save(".review/handoff.json", handoff)
     return { handoff }
   })

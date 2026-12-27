@@ -8,11 +8,13 @@ on:
       exclude_prs_opened_before: { type: string, default: '', description: 'Skip PRs opened before this UTC date (YYYY-MM-DD)' }
       maintainer: { type: string, default: '' }
       resolve_legacy_claude_threads: { type: boolean, default: false }
+      triage: { type: boolean, default: true }
       show_banner: { type: boolean, default: true, description: 'Show the Swamped banner in the review status comment' }
     secrets:
       claude_token: { required: true }
 permissions: {}
 env:
+  SWAMPED_TRIAGE: ${{ inputs.triage }}
   EXCLUDED_PRS: ${{ inputs.excluded_prs }}
   PR_MAINTAINER: ${{ inputs.maintainer }}
   RESOLVE_LEGACY_CLAUDE_THREADS: ${{ inputs.resolve_legacy_claude_threads }}
@@ -69,7 +71,8 @@ jobs:
       # Ceiling for the called publisher; analyze explicitly remains read-only.
       contents: write
       pull-requests: write
-      issues: read
+      issues: write
+      discussions: read
       checks: read
       statuses: read
       actions: read
@@ -78,6 +81,7 @@ jobs:
       excluded_prs: ${{ inputs.excluded_prs }}
       maintainer: ${{ inputs.maintainer }}
       resolve_legacy_claude_threads: ${{ inputs.resolve_legacy_claude_threads }}
+      triage: ${{ inputs.triage }}
       show_banner: ${{ inputs.show_banner }}
       pr: ${{ fromJSON(needs.select.outputs.pr) }}
       trigger: ${{ needs.select.outputs.trigger }}
@@ -87,7 +91,7 @@ jobs:
 
   notify:
     needs: [select, quiet, review]
-    if: failure() && needs.select.outputs.pr != '' && needs.select.outputs.publish == 'true'
+    if: failure() && !startsWith(needs.select.outputs.trigger, 'triage-') && needs.select.outputs.pr != '' && needs.select.outputs.publish == 'true'
     runs-on: ubuntu-latest
     permissions:
       contents: read

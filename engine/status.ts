@@ -1,5 +1,5 @@
 export const statusHeading = "## Review status"
-const statusPattern = /^(?:Status: .+|(?:✅|🔧|⏳|⚠️) \*\*[^\n]+\*\*)$/m
+export const statusPattern = /^(?:Status: .+|(?:✅|🔧|⏳|⚠️) \*\*[^\n]+\*\*)$/m
 
 export function statusLine(status: string) {
   const icon = status === "Recommend merge" ? "✅" : status === "Changes requested" ? "🔧"

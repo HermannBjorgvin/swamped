@@ -59,7 +59,7 @@ test("every tool call passes a native PreToolUse boundary, including auto-approv
     assert.equal((await permit("Glob", { path: ".review", pattern })).behavior, "deny")
   assert.equal((await permit("Glob", { path: ".review/source", pattern: "**/*.ts" })).behavior, "allow")
   assert.equal((await permit("Grep", { path: ".review", glob: "../../*", pattern: "token" })).behavior, "deny")
-  for (const stage of ["triage", "late"] as const) {
+  for (const stage of ["triage", "late", "discovery"] as const) {
     const classify = toolPermission(stage, cwd)
     assert.deepEqual(modelOptions(stage).tools, ["StructuredOutput"])
     assert.equal((await classify("StructuredOutput", {})).behavior, "allow")

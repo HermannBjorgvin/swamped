@@ -1,0 +1,13 @@
+{
+  "name": "@hermannbjorgvin/swamped",
+  "version": "0.1.0",
+  "description": "Install and check Swamped pull request intake and triage on GitHub",
+  "repository": "github:HermannBjorgvin/swamped",
+  "license": "MIT",
+  "type": "module",
+  "engines": { "node": ">=22" },
+  "bin": { "swamped": "cli/install.mjs" },
+  "files": ["cli/install.mjs", "examples/*.yml", "SETUP.md", "ARCHITECTURE.md", "assets/banner.svg"],
+  "publishConfig": { "access": "public" },
+  "scripts": { "test": "node --test test/*.test.mjs" }
+}
