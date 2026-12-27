@@ -33,7 +33,9 @@ export function makePlan(data: Snapshot, trigger: Trigger): Plan {
   const retryDue = !!reset && !cooldown
   const linksOnly = !prior && data.previous.includes("<!-- possibly-related -->") &&
     data.previous.includes("⏳ **Review not requested**")
-  const forceReview = retryDue || trigger === "review" || trigger === "activity" && classify || (!prior && !data.previous) || linksOnly || !!(held && classify && trigger === "sync")
+  const policyChanged = !!prior?.feature && prior.featureDecision === "open" &&
+    !!prior.featurePreapproved !== data.context.featurePreapproved
+  const forceReview = policyChanged || retryDue || trigger === "review" || trigger === "activity" && classify || (!prior && !data.previous) || linksOnly || !!(held && classify && trigger === "sync")
   return { snapshot: data, prior, classify, forceReview, pendingReplies, cooldown }
 }
 export async function prepare(number: number, trigger: Trigger) {

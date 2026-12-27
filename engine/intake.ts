@@ -56,6 +56,7 @@ const record = questions.extend({
   head: z.string().min(1),
   base: z.string().default(""), // Older intake records require fresh classification.
   reviewDue: z.boolean().default(false),
+  featurePreapproved: z.boolean().optional(),
   featureDecision: z.enum(["open", "accepted", "deferred"]),
   splitDecision: z.enum(["open", "keep", "splitting"]),
   questionAt: z.iso.datetime().optional(),
@@ -85,10 +86,13 @@ export function withIntake(body: string, state: Intake) {
   return clean.replace(/^(## (?:Review status|[^\n]+ PR review))\n/, "$1\n" + marker + "\n")
 }
 
-export function reconcile(head: string, base: string, next: z.infer<typeof questions>, prior?: Intake, ownerAuthored = false): Intake {
+export function reconcile(head: string, base: string, next: z.infer<typeof questions>, prior?: Intake,
+  ownerAuthored = false, featurePreapproved = false): Intake {
   const featureDecision = prior?.base === base && prior.feature === next.feature ? prior.featureDecision : "open"
   return {
     head, base, reviewDue: false, ...next,
+    // Recompute policy on each review. It must never become a durable human approval.
+    featurePreapproved: !!next.feature && featurePreapproved,
     // Authorship approves the feature, but does not override an explicit deferral.
     featureDecision: ownerAuthored && featureDecision === "open" ? "accepted" : featureDecision,
     splitDecision: prior?.base === base && prior.split === next.split ? prior.splitDecision : "open",
@@ -97,7 +101,8 @@ export function reconcile(head: string, base: string, next: z.infer<typeof quest
 }
 
 export function waitingOn(state: Intake) {
-  if (state.feature && state.featureDecision !== "accepted") return "feature"
+  if (state.feature && (state.featureDecision === "deferred" ||
+      state.featureDecision === "open" && !state.featurePreapproved)) return "feature"
   if (state.split && state.splitDecision !== "keep") return "split"
   return "ready"
 }

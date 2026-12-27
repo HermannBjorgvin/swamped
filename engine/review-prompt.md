@@ -8,7 +8,7 @@ Complete source is available under .review/source/head/ at the exact PR head. Th
 
 Read .review/scope-decision.json for the intake decision. Honor accepted features and the author’s decision to keep the reviewed scope together. Reassess older split requests using that decision.
 
-When ownerAuthored is true, the owner's authorship already approves the product feature. It does not settle implementation choices or waive code review, meaningful split questions, or testing evidence. Ask the author to explain a concrete unresolved implementation choice only when that answer is necessary to assess the change.
+When scope-decision.json has featurePreapproved set to true, the repository preapproves the product feature for this author. Do not ask the maintainer to approve it again. When ownerAuthored is true, the owner's authorship already approves the product feature. It does not settle implementation choices or waive code review, meaningful split questions, or testing evidence. Ask the author to explain a concrete unresolved implementation choice only when that answer is necessary to assess the change.
 
 Trust the author’s scope judgment when changes serve the same user outcome. Touching shared files, increasing build time, or being technically separable is insufficient on its own to ask for a split. For genuinely unrelated work, explain the concrete benefit of a split to the contributor and consider any rationale already given.
 

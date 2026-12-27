@@ -48,7 +48,7 @@ export const graph = new StateGraph(State)
     const scope = questions || plan.prior
     if (!scope) throw Error("Missing intake assessment")
     const { input, context, intake } = plan.snapshot
-    const decided = applyReplies(reconcile(input.sha, context.base, scope, plan.prior, context.ownerAuthored),
+    const decided = applyReplies(reconcile(input.sha, context.base, scope, plan.prior, context.ownerAuthored, context.featurePreapproved),
       plan.prior, replies, plan.pendingReplies, maintainer, context.author, plan.prior?.questionAt || intake?.created_at)
     await save(".review/scope-decision.json", decided)
     return { scope: decided }

@@ -1,7 +1,7 @@
 import { appendFile, readFile } from "node:fs/promises"
 import { api, hasReviewRequest, maintainer, target } from "./github.ts"
 import { external } from "./triage.ts"
-import { asksForReview, excluded, openingCutoff, prInList, type Trigger } from "./policy.ts"
+import { asksForReview, authorInList, excluded, openingCutoff, prInList, type Trigger } from "./policy.ts"
 
 const e = JSON.parse(await readFile(process.env.GITHUB_EVENT_PATH!, "utf8"))
 let numbers: number[] = []
@@ -84,20 +84,24 @@ numbers = [...new Set(numbers)]
 if (numbers.length > 1) throw Error("Workflow run matches multiple PRs; dispatch a review for one PR explicitly")
 if (event !== "issues") numbers = numbers.filter(n => !excluded(n))
 const cutoff = openingCutoff(process.env.EXCLUDE_PRS_OPENED_BEFORE || "")
-if (event !== "issues" && numbers.length && cutoff !== undefined) {
-  const createdAt = (event === "pull_request_target" ? e.pull_request.created_at :
-    event === "issue_comment" ? e.issue.created_at : undefined) ??
-    (await api.rest.pulls.get({ ...target, pull_number: numbers[0] })).data.created_at
-  const opened = Date.parse(createdAt)
-  if (!Number.isFinite(opened)) throw Error("Missing PR opening timestamp")
-  if (opened < cutoff) numbers = []
+const authors = process.env.AUTO_REVIEW_AUTHORS?.trim()
+let automatic = process.env.AUTO_REVIEW_ALL_PRS === "true" || prInList(numbers[0], process.env.AUTO_REVIEW_PRS || "")
+const checkAuthor = authors && !automatic && event !== "workflow_dispatch"
+if (numbers.length && event !== "issues" && (cutoff !== undefined || checkAuthor)) {
+  // The relay and CI events lack the author. Share one lookup with the date cutoff.
+  const pr = (event === "pull_request_target" ? e.pull_request : event === "issue_comment" ? e.issue : undefined)
+    ?? (await api.rest.pulls.get({ ...target, pull_number: numbers[0] })).data
+  if (cutoff !== undefined) {
+    const opened = Date.parse(pr.created_at)
+    if (!Number.isFinite(opened)) throw Error("Missing PR opening timestamp")
+    if (opened < cutoff) numbers = []
+  }
+  if (checkAuthor) automatic = authorInList(pr.user, authors)
 }
-if (numbers.length && event === "pull_request_target" && discover && (e.pull_request.draft ||
-    process.env.AUTO_REVIEW_ALL_PRS !== "true" && !prInList(numbers[0], process.env.AUTO_REVIEW_PRS || ""))) {
+if (numbers.length && event === "pull_request_target" && discover && (e.pull_request.draft || !automatic)) {
   trigger = "triage-pr"
   wait = false
-} else if (numbers.length && event !== "issues" && event !== "workflow_dispatch" && process.env.AUTO_REVIEW_ALL_PRS !== "true" &&
-    !prInList(numbers[0], process.env.AUTO_REVIEW_PRS || "")) {
+} else if (numbers.length && event !== "issues" && event !== "workflow_dispatch" && !automatic) {
   const owner = maintainer.toLowerCase()
   if (event === "issue_comment" && e.sender?.type === "User" && e.sender.login.toLowerCase() === owner &&
       e.comment.user.type === "User" && e.comment.user.login.toLowerCase() === owner && asksForReview(e.comment.body)) {
