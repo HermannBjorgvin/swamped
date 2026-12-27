@@ -8,7 +8,7 @@ import { api } from "./github.ts"
 test("selects exactly one eligible PR from manual, PR, comment and relay events", async (t) => {
   const directory = await mkdtemp(join(tmpdir(), "review-select-"))
   t.after(() => rm(directory, { recursive: true, force: true }))
-  const keys = ["SWAMPED_TRIAGE", "GITHUB_EVENT_PATH", "GITHUB_OUTPUT", "GITHUB_EVENT_NAME", "AUTO_REVIEW_ALL_PRS", "AUTO_REVIEW_PRS", "EXCLUDED_PRS", "EXCLUDE_PRS_OPENED_BEFORE"] as const
+  const keys = ["AUTO_REVIEW_AUTHORS", "SKIP_FEATURE_APPROVAL_FOR", "SWAMPED_TRIAGE", "GITHUB_EVENT_PATH", "GITHUB_OUTPUT", "GITHUB_EVENT_NAME", "AUTO_REVIEW_ALL_PRS", "AUTO_REVIEW_PRS", "EXCLUDED_PRS", "EXCLUDE_PRS_OPENED_BEFORE"] as const
   const prior = Object.fromEntries(keys.map(key => [key, process.env[key]]))
   t.after(() => {
     for (const key of keys) {
@@ -19,6 +19,7 @@ test("selects exactly one eligible PR from manual, PR, comment and relay events"
   process.env.GITHUB_EVENT_PATH = join(directory, "event.json")
   process.env.GITHUB_OUTPUT = join(directory, "outputs")
   process.env.AUTO_REVIEW_ALL_PRS = "false"
+  delete process.env.AUTO_REVIEW_AUTHORS
   process.env.AUTO_REVIEW_PRS = "307"
   process.env.EXCLUDED_PRS = "136,191,242"
   delete process.env.EXCLUDE_PRS_OPENED_BEFORE
@@ -113,7 +114,7 @@ test("selects exactly one eligible PR from manual, PR, comment and relay events"
   let openingReads = 0
   t.mock.method(api.rest.pulls, "get", async () => {
     openingReads++
-    return { data: { created_at: opening } }
+    return { data: { created_at: opening, user: contributor } }
   })
   const opened = () => select("pull_request_target", { action: "reopened", pull_request: { number: 278, created_at: opening } })
   const askOn = () => select("issue_comment", { sender: maintainer, issue: { number: 278, created_at: opening, pull_request: {} },
@@ -187,4 +188,27 @@ test("selects exactly one eligible PR from manual, PR, comment and relay events"
   assert.equal((await openedPR()).wait, "false")
   process.env.SWAMPED_TRIAGE = "false"
   assert.equal((await openedPR()).pr, "")
+
+  process.env.SKIP_FEATURE_APPROVAL_FOR = "contributor"
+  assert.equal((await openedPR()).pr, "") // Approval by itself never opts in.
+  process.env.AUTO_REVIEW_AUTHORS = "contributor2, *"
+  assert.equal((await openedPR()).pr, "")
+  process.env.AUTO_REVIEW_AUTHORS = "other, @Contributor"
+  assert.equal((await openedPR()).pr, "278")
+  assert.equal((await request("Looks good", contributor)).pr, "") // Commenter alone cannot opt in.
+  const activity = (user: typeof contributor, number = 278) => select("issue_comment", {
+    action: "created", issue: { ...item, number, user, pull_request: {} }, comment, sender: contributor })
+  assert.equal((await activity(contributor)).pr, "278")
+  assert.equal((await activity({ ...contributor, login: "someone-else" })).pr, "")
+  assert.equal((await activity({ ...contributor, type: "Bot" })).pr, "")
+  assert.equal((await activity(contributor, 136)).pr, "")
+  process.env.SWAMPED_TRIAGE = "true"
+  assert.equal((await openedPR()).trigger, "activity")
+  assert.equal((await openedPR(true)).trigger, "triage-pr")
+  const before = openingReads
+  process.env.EXCLUDE_PRS_OPENED_BEFORE = "2024-02-29"
+  assert.equal((await select("workflow_run", { workflow_run: followedRelay })).pr, "278")
+  assert.equal(openingReads, before + 1)
+  process.env.EXCLUDE_PRS_OPENED_BEFORE = "2024-03-01"
+  assert.equal((await select("workflow_run", { workflow_run: followedRun })).pr, "")
 })

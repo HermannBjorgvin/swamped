@@ -2,6 +2,7 @@ name: Review one pull request
 on:
   workflow_call:
     inputs:
+      skip_feature_approval_for: { type: string, default: '', description: 'Skip feature approval only for these PR authors' }
       excluded_prs: { type: string, default: '' }
       maintainer: { type: string, default: '' }
       resolve_legacy_claude_threads: { type: boolean, default: false }
@@ -19,6 +20,7 @@ concurrency:
   queue: max
 env:
   SWAMPED_TRIAGE: ${{ inputs.triage }}
+  SKIP_FEATURE_APPROVAL_FOR: ${{ inputs.skip_feature_approval_for }}
   EXCLUDED_PRS: ${{ inputs.excluded_prs }}
   PR_MAINTAINER: ${{ inputs.maintainer }}
   RESOLVE_LEGACY_CLAUDE_THREADS: ${{ inputs.resolve_legacy_claude_threads }}

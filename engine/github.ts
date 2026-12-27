@@ -1,6 +1,6 @@
 import { hasStatusIntake, isIntakeComment, readIntake } from "./intake.ts"
 import { courtesy, summaryItems } from "./history.ts"
-import { asksForReview } from "./policy.ts"
+import { asksForReview, authorInList } from "./policy.ts"
 import { Octokit } from "@octokit/rest"
 import { createHash } from "node:crypto"
 import { type Input } from "./verdict.ts"
@@ -204,6 +204,7 @@ export async function snapshot(number: number, cached?: { files: SourceFile[]; m
     title: pr.title,
     body: pr.body,
     author: pr.user.login,
+    featurePreapproved: authorInList(pr.user, process.env.SKIP_FEATURE_APPROVAL_FOR),
     ownerAuthored: pr.user.login.toLowerCase() === maintainer.toLowerCase(),
     base: pr.base.sha,
     head: pr.head.sha,

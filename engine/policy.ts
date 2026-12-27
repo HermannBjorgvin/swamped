@@ -10,6 +10,13 @@ export function openingCutoff(date: string) {
   return time
 }
 
+// Only the GitHub PR author can qualify. Never use a commenter, pusher or commit author.
+export function authorInList(author: { login?: string; type?: string } | null | undefined, list = "") {
+  if (author?.type !== "User" || !author.login || !/^[a-z0-9-]{1,39}$/i.test(author.login)) return false
+  const login = author.login.toLowerCase()
+  return list.toLowerCase().split(/[\s,]+/).some(entry => entry.replace(/^@/, "") === login)
+}
+
 export function prInList(pr: number, list: string) {
   return list.split(/[\s,]+/).some((value) => /^[1-9]\d*$/.test(value) && Number(value) === pr)
 }

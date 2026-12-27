@@ -143,7 +143,7 @@ test("review lifecycle against simulated GitHub, without models or external writ
     else if (url.includes("/comments")) data = structuredClone(comments)
     else if (url.includes("/reviews")) data = structuredClone(reviews)
     else data = { state: closed ? "closed" : "open", draft, title: "Repair connection", body: "A cohesive repair.",
-      head: { sha: head }, base: { sha: base }, user: { login: author } }
+      head: { sha: head }, base: { sha: base }, user: { login: author, type: "User" } }
     return { url, status: 200, headers: {}, data } as never
   })
   const progress = { intent: "progress", feature: "none", split: "none" } as const
@@ -389,6 +389,46 @@ test("review lifecycle against simulated GitHub, without models or external writ
       assert.equal((await snapshot(307)).context.priorIntake?.splitDecision, "keep")
       assert.equal(scopePings().length, 1)
     }
+  })
+  await t.test("preapproval skips only the feature question and follows the current PR author policy", async () => {
+    reset()
+    const scope = { ...proposal, feature: { decision: "ask", question: "Want alerts?" } }
+    process.env.SKIP_FEATURE_APPROVAL_FOR = "Another, @AUTHOR"
+    const reviewed = await cycle({ scope })
+    assert.deepEqual(reviewed.calls, ["intake", "claude"])
+    assert.equal(reviewed.plan.snapshot.context.ownerAuthored, false)
+    assert.equal(scopePings().length, 0)
+    assert.equal(readIntake(summary().body).featureDecision, "open")
+    assert.equal(readIntake(summary().body).featurePreapproved, true)
+    delete process.env.SKIP_FEATURE_APPROVAL_FOR
+    await cycle({ trigger: "ci" })
+    assert.equal(scopePings().length, 1)
+    assert.match(scopePings()[0].body, /^@review-owner, Want alerts/)
+    assert.match(summary().body, /Waiting for a maintainer/)
+    add("Defer this.", owner)
+    await cycle({ trigger: "comment", answers: () => ({ ...request, feature: "defer" }) })
+    process.env.SKIP_FEATURE_APPROVAL_FOR = "author"
+    const held = await cycle()
+    assert.ok(!held.calls.includes("claude"))
+    assert.match(summary().body, /Feature deferred by maintainer/)
+    delete process.env.SKIP_FEATURE_APPROVAL_FOR
+  })
+  await t.test("a newly preapproved author still answers the split question before code review", async () => {
+    reset()
+    const scope = { feature: { decision: "ask", question: "Want alerts?" },
+      split: { decision: "ask", question: "Split the display work?" } }
+    await cycle({ scope })
+    assert.match(scopePings()[0].body, /^@review-owner,/)
+    process.env.SKIP_FEATURE_APPROVAL_FOR = "author"
+    const split = await cycle({ trigger: "ci" })
+    assert.ok(!split.calls.includes("claude"))
+    assert.equal(scopePings().length, 2)
+    assert.match(scopePings()[1].body, /^@author, Split the display work/)
+    add("Keep these together.")
+    const reviewed = await cycle({ trigger: "comment", answers: () => ({ ...request, split: "keep" }) })
+    assert.deepEqual(reviewed.calls, ["triage", "claude"])
+    assert.equal(reviews.length, 1)
+    delete process.env.SKIP_FEATURE_APPROVAL_FOR
   })
   await t.test("feature holds edit one status; a new actionable scope pings only once", async () => {
     reset()
