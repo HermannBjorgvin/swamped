@@ -1,7 +1,8 @@
 import { mkdir, readFile, writeFile, appendFile, rm } from "node:fs/promises"
 import { writePatches } from "./patches.ts"
 import { choices, type Choices, type Suggestions } from "./triage.ts"
-import { snapshot } from "./github.ts"
+import { linkedIssues } from "./linked-issues.ts"
+import { snapshot, maintainer } from "./github.ts"
 import { reconcile, waitingOn, type Intake } from "./intake.ts"
 import { type Assessment } from "./verdict.ts"
 import { readCursor, unhandled, type Reply } from "./replies.ts"
@@ -23,9 +24,14 @@ export function makePlan(data: Snapshot, trigger: Trigger): Plan {
   const prior = data.context.priorIntake ?? (!data.intake && data.previous.includes(
     `\nIntake checked: \`${data.input.sha}\` · base \`${data.context.base}\`\n`)
     ? reconcile(data.input.sha, data.context.base, { feature: "", split: "" }) : undefined)
-  const classify = prior?.head !== data.input.sha || prior?.base !== data.context.base
   const pendingReplies = unhandled(data.replies, readCursor(data.previous)).filter(meaningful)
   const held = prior && waitingOn(prior) !== "ready"
+  // Revisit an unanswered feature gate when automatic scope is enabled, even
+  // if an earlier run checkpointed the conversation. Keep explicit decisions.
+  const scopeChanged = prior && prior.featureDecision === "open" && !prior.reviewRequested &&
+    !!prior.autoScope !== data.context.autoScope && (!data.context.autoScope || waitingOn(prior) === "feature") &&
+    !pendingReplies.some(r => r.login.toLowerCase() === maintainer.toLowerCase())
+  const classify = prior?.head !== data.input.sha || prior?.base !== data.context.base || !!scopeChanged
   const failed = readFailure(data.previous)
   const reset = failed?.failure.category === "rate_limit" && failed.failure.resetAt
   const cooldown = reset && Date.parse(reset) > Date.now() ? failed!.failure : undefined
@@ -35,7 +41,7 @@ export function makePlan(data: Snapshot, trigger: Trigger): Plan {
     data.previous.includes("⏳ **Review not requested**")
   const policyChanged = !!prior?.feature && prior.featureDecision === "open" &&
     !!prior.featurePreapproved !== data.context.featurePreapproved
-  const forceReview = policyChanged || retryDue || trigger === "review" || trigger === "activity" && classify || (!prior && !data.previous) || linksOnly || !!(held && classify && trigger === "sync")
+  const forceReview = !!scopeChanged || policyChanged || retryDue || trigger === "review" || trigger === "activity" && classify || (!prior && !data.previous) || linksOnly || !!(held && classify && trigger === "sync")
   return { snapshot: data, prior, classify, forceReview, pendingReplies, cooldown }
 }
 export async function prepare(number: number, trigger: Trigger) {
@@ -53,7 +59,9 @@ export async function prepare(number: number, trigger: Trigger) {
   await save(".review/replies.json", { title: data.context.title, intake: plan.prior,
     previous: data.previous, replies: plan.pendingReplies })
   const { files, ...rest } = data.context
-  const input = { ...rest, code: { head: "source/head", base: "source/base" }, ...await writePatches(files) }
+  const issues = plan.classify && rest.autoScope && !rest.ownerAuthored && data.input.active && !plan.cooldown
+    ? await linkedIssues(rest.body || "") : []
+  const input = { ...rest, linkedIssues: issues, code: { head: "source/head", base: "source/base" }, ...await writePatches(files) }
   await save(".review/input.json", input)
   if (plan.discovery) await save(".review/discovery.json", plan.discovery)
   return plan

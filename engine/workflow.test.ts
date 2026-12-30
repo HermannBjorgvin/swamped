@@ -598,6 +598,48 @@ test("review lifecycle against simulated GitHub, without models or external writ
     await cycle({ trigger: "comment", scope, answers: () => ({ ...request, feature: "defer" }) })
     assert.equal((await snapshot(307)).context.priorIntake?.featureDecision, "deferred")
   })
+  await t.test("a maintainer request quoting the question advances review silently without approving it", async () => {
+    reset()
+    const scope = { ...proposal, feature: { decision: "ask", question: "Want multiple computers?" } }
+    await cycle({ scope })
+    const quoted = scopePings()[0].body.split("\n").map(line => "> " + line).join("\n")
+    add(quoted + "\n\nStart review plz plz", owner)
+    // Even if the classifier missed the intent, an authenticated request is sufficient.
+    const reviewed = await cycle({ trigger: "comment" })
+    assert.deepEqual(reviewed.calls, ["triage", "claude"])
+    assert.equal(readIntake(summary().body).featureDecision, "open")
+    assert.equal(readIntake(summary().body).reviewRequested, true)
+    assert.doesNotMatch(summary().body, /Open questions/)
+    assert.equal(comments.length, 3)
+    assert.deepEqual((await cycle({ trigger: "ci" })).calls, [])
+    assert.equal(reviews.length, 1)
+  })
+  await t.test("automatic scope revisits a cached gate once, keeps the split and honors explicit deferrals", async () => {
+    reset()
+    const scope = { feature: { decision: "ask", question: "Want alerts?" },
+      split: { decision: "ask", question: "Split the display work?" } }
+    await cycle({ scope })
+    process.env.SWAMPED_AUTO_SCOPE = "true"
+    try {
+      const refreshed = await cycle({ trigger: "ci" })
+      assert.deepEqual(refreshed.calls, ["intake"])
+      assert.equal((await load<{autoScope: boolean}>(".review/input.json")).autoScope, true)
+      assert.match(scopePings().at(-1)!.body, /^@author, Split/)
+      assert.deepEqual((await cycle({ trigger: "ci" })).calls, [])
+      add("Keep together")
+      await cycle({ trigger: "comment", answers: () => ({ ...request, split: "keep" }) })
+      assert.equal(reviews.length, 1)
+      reset()
+      await cycle({ scope })
+      assert.match(scopePings()[0].body, /^@review-owner, Want alerts/)
+      add("Please defer", owner)
+      await cycle({ trigger: "comment", answers: () => ({ ...request, feature: "defer" }) })
+      base = "f".repeat(40)
+      await cycle()
+      assert.match(summary().body, /Feature deferred by maintainer/)
+      assert.equal(reviews.length, 0)
+    } finally { delete process.env.SWAMPED_AUTO_SCOPE }
+  })
   await t.test("a generic review request retries but does not bypass an intake hold", async () => {
     reset()
     const scope = { feature: { decision: "ask", question: "Want notifications?" }, split: { decision: "proceed" } }

@@ -41,6 +41,7 @@ jobs:
     with:
       triage: ${{ vars.SWAMPED_TRIAGE != 'false' }}
       auto_review_authors: ${{ vars.SWAMPED_AUTO_REVIEW_AUTHORS }}
+      auto_scope: ${{ vars.SWAMPED_AUTO_SCOPE == 'true' }}
       skip_feature_approval_for: ${{ vars.SWAMPED_SKIP_FEATURE_APPROVAL_FOR }}
       auto_review_all_prs: ${{ vars.SWAMPED_AUTO_REVIEW_ALL_PRS == 'true' }}
       auto_review_prs: ${{ vars.SWAMPED_AUTO_REVIEW_PRS }}

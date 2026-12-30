@@ -5,6 +5,7 @@ on:
       auto_review_all_prs: { type: boolean, default: false }
       auto_review_authors: { type: string, default: '', description: 'Automatically follow PRs from these GitHub logins' }
       auto_review_prs: { type: string, default: '' }
+      auto_scope: { type: boolean, default: false, description: 'Ask about features only when clearly outside project scope' }
       skip_feature_approval_for: { type: string, default: '', description: 'Skip feature approval only for these PR authors' }
       excluded_prs: { type: string, default: '' }
       exclude_prs_opened_before: { type: string, default: '', description: 'Skip PRs opened before this UTC date (YYYY-MM-DD)' }
@@ -81,6 +82,7 @@ jobs:
       actions: read
     uses: ./.github/workflows/pr-review-one.yml
     with:
+      auto_scope: ${{ inputs.auto_scope }}
       skip_feature_approval_for: ${{ inputs.skip_feature_approval_for }}
       excluded_prs: ${{ inputs.excluded_prs }}
       maintainer: ${{ inputs.maintainer }}

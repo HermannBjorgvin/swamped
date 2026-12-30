@@ -66,7 +66,7 @@ async function reviewThreads(number: number) {
 }
 
 type Actor = { __typename: string; login: string }
-type AuthoredBody = { body: string; author: Actor | null; editor: Actor | null; lastEditedAt: string | null }
+export type AuthoredBody = { body: string; author: Actor | null; editor: Actor | null; lastEditedAt: string | null }
 type Version = AuthoredBody & { id: string; createdAt: string }
 
 // Read the body and its provenance together. REST's user identifies the creator even after an edit.
@@ -85,7 +85,7 @@ async function commentVersions(ids: (string | undefined)[]) {
   return versions
 }
 
-function authoredBy(version: AuthoredBody, login: string, type: string) {
+export function authoredBy(version: AuthoredBody, login: string, type: string) {
   if (version.author?.__typename !== type ||
       version.author.login.toLowerCase().replace(/\[bot\]$/, "") !== login.toLowerCase()) return false
   if (!version.editor) return version.lastEditedAt === null
@@ -204,6 +204,7 @@ export async function snapshot(number: number, cached?: { files: SourceFile[]; m
     title: pr.title,
     body: pr.body,
     author: pr.user.login,
+    autoScope: process.env.SWAMPED_AUTO_SCOPE === "true",
     featurePreapproved: authorInList(pr.user, process.env.SKIP_FEATURE_APPROVAL_FOR),
     ownerAuthored: pr.user.login.toLowerCase() === maintainer.toLowerCase(),
     base: pr.base.sha,

@@ -80,7 +80,7 @@ test("selects exactly one eligible PR from manual, PR, comment and relay events"
     select("issue_comment", { action, sender, issue: { number, pull_request: {} }, comment: { id: 1, body, user } })
   process.env.AUTO_REVIEW_PRS = ""
   for (const body of ["Please review this PR.", "Could you review this?", "Swamped, please review this again!",
-    "Can I get a review?", "Posted by an agent with input from me\n\nPlease run another review."]) {
+    "Can I get a review?", "Start review plz plz", "Posted by an agent with input from me\n\nPlease run another review."]) {
     const selected = await request(body)
     assert.equal(selected.pr, "278")
     assert.equal(selected.trigger, "review")

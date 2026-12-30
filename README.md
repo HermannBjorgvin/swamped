@@ -17,10 +17,10 @@ Feel free to use it or not or create a pull requests or fork it, not really thin
 ```mermaid
 flowchart TD
     PR["Pull request"] --> Intake["🐬 Read the description and diff"]
-    Intake --> Feature{"New feature from a contributor?"}
+    Intake --> Feature{"Does this feature need a maintainer decision?"}
     Feature -->|Yes| Ask["Ask the maintainer if they want it"]
     Ask -->|Defer| Hold["Hold for a revised scope or decision"]
-    Ask -->|Approve| Scope
+    Ask -->|Approve or request review| Scope
     Feature -->|No| Scope{"Would a split help?"}
     Scope -->|Yes| Author["Ask the author why the changes belong together"]
     Author -->|Keep together| Review["Review the code"]
