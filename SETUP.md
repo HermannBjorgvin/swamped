@@ -31,6 +31,14 @@ Swamped suggests up to three existing topical labels and up to five **Possibly r
 
 Compare your caller with [the example](examples/pr-review-assistant.yml). Add the `issues` opened event, `issues: write`, `discussions: read` and the `triage` input. Keep your existing review settings and CI workflow names. Allow `issues` in the caller's event policy before switching pins. Check shared policies manually. Retire standalone triage in the same change to avoid duplicate comments. To roll back, revert the caller and restore the standalone workflow together.
 
+## Feature scope
+
+By default Swamped asks before reviewing a contributor's new product feature. Set `auto_scope: true` in the caller or `SWAMPED_AUTO_SCOPE=true` in the example caller to ask only when a change clearly conflicts with the project's purpose. In-scope features proceed quietly. Split questions and code review still apply.
+
+Automatic scope uses the PR description, diff, existing code and up to three issues linked from the same repository. Swamped includes issue excerpts and recent verified maintainer comments as context. A linked issue cannot authorize a PR. Missing issues are skipped.
+
+With a feature question open, the maintainer can say “Start review” on the PR or quote that question and request review. This permits code review without accepting the feature, cancelling a deferral or waiving a split. A contributor's review request cannot clear the feature question.
+
 ## Author lists
 
 The [example caller](examples/pr-review-assistant.yml) reads two optional repository Actions variables. Both default to empty. Use comma-separated GitHub logins such as `alex, sam`. Matching ignores case and accepts a leading `@`.

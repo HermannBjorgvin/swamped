@@ -28,7 +28,7 @@ export function asksForReview(body: string) {
     .replace(/^swamped[,:]?\s+/, "")
     .replace(/^(?:can|could|would) you /, "")
     .replace(/^please /, "")
-    .replace(/(?:,? please)?[.!?]*$/, "")
+    .replace(/(?:,? (?:please|plz))*[.!?]*$/, "")
   return /^(?:re-?)?review(?: (?:this(?: (?:pr|pull request))?|it))?(?: again)?$/.test(request) ||
-    /^(?:run|start|can i get|could i get) (?:a|another) (?:code )?review$/.test(request)
+    /^(?:(?:run|start) (?:(?:a|another) )?|(?:can i get|could i get) (?:a|another) )(?:code )?review$/.test(request)
 }

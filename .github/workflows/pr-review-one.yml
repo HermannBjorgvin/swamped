@@ -2,6 +2,7 @@ name: Review one pull request
 on:
   workflow_call:
     inputs:
+      auto_scope: { type: boolean, default: false, description: 'Ask about features only when clearly outside project scope' }
       skip_feature_approval_for: { type: string, default: '', description: 'Skip feature approval only for these PR authors' }
       excluded_prs: { type: string, default: '' }
       maintainer: { type: string, default: '' }
@@ -20,6 +21,7 @@ concurrency:
   queue: max
 env:
   SWAMPED_TRIAGE: ${{ inputs.triage }}
+  SWAMPED_AUTO_SCOPE: ${{ inputs.auto_scope }}
   SKIP_FEATURE_APPROVAL_FOR: ${{ inputs.skip_feature_approval_for }}
   EXCLUDED_PRS: ${{ inputs.excluded_prs }}
   PR_MAINTAINER: ${{ inputs.maintainer }}

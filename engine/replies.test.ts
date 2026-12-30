@@ -30,3 +30,22 @@ test("freshness compares instants, not timestamp formatting", () => {
   assert.equal(state.featureDecision, "accepted")
   assert.equal(state.splitDecision, "keep")
 })
+
+test("only a fresh maintainer request on the current PR question permits review", () => {
+  const prior = reconcile("head", "base", { feature: "Want multi-host support?", split: "Split this?" })
+  const reply = r("1", "> @owner, Want multi-host support?\n> \n> <!-- scope-attention:abc123 -->\n\nStart review plz plz")
+  const apply = (msg: Reply, state = prior, at = reply.at) => applyReplies(state, prior,
+    [{ id: "1", intent: "review", feature: "none", split: "none" }], [msg], "owner", "author", at)
+  const result = apply(reply)
+  assert.equal(result.reviewRequested, true)
+  assert.equal(result.featureDecision, "open")
+  assert.equal(result.splitDecision, "open")
+  assert.equal(apply(r("1", "Please review")).reviewRequested, true)
+  for (const msg of [{ ...reply, login: "author" }, { ...reply, origin: { kind: "inline" as const } },
+    r("1", "> Start review plz plz"), r("1", "> Unrelated question?\n\nStart review"),
+    r("1", "Start review after my next push"), r("1", "Please don't review")])
+    assert.equal(apply(msg).reviewRequested, false)
+  assert.equal(apply(reply, prior, "2026-01-02T00:00:00Z").reviewRequested, false)
+  assert.equal(apply(reply, { ...prior, feature: "Different?" }).reviewRequested, false)
+  assert.equal(apply(reply, { ...prior, featureDecision: "deferred" }).reviewRequested, false)
+})

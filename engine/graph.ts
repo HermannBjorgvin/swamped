@@ -4,7 +4,7 @@ import { snapshot, maintainer } from "./github.ts"
 import { prepare, save, type Plan, type Handoff } from "./runtime.ts"
 import { selectSuggestions, type Suggestions } from "./triage.ts"
 import { proposal, proposalQuestions, reconcile, waitingOn, type Intake } from "./intake.ts"
-import { decisions, applyReplies, type Decisions } from "./replies.ts"
+import { decisions, applyReplies, requestsReview, type Decisions } from "./replies.ts"
 import { assessment, type Assessment } from "./verdict.ts"
 import { addedReplies, meaningful, invalidation, type Snapshot } from "./freshness.ts"
 import type { Failure, ModelStage } from "./failure.ts"
@@ -39,7 +39,8 @@ export const graph = new StateGraph(State)
     replies: decisions(value, plan.pendingReplies),
   })))
   .addNode("choose_work", ({ plan, replies }) => ({ reviewNeeded: plan.forceReview ||
-    replies.some(r => r.intent === "review") || plan.pendingReplies.some(r => r.state === "CHANGES_REQUESTED") }))
+    replies.some(r => r.intent === "review") || plan.pendingReplies.some(r => r.state === "CHANGES_REQUESTED" ||
+      requestsReview(r, maintainer, plan.prior)) }))
   .addNode("assess_scope", async ({ plan }) => model("intake", value => {
     const scope = proposal.parse(value)
     return { questions: proposalQuestions(scope), suggestions: selectSuggestions(plan.discovery, scope.discovery) }
@@ -48,8 +49,10 @@ export const graph = new StateGraph(State)
     const scope = questions || plan.prior
     if (!scope) throw Error("Missing intake assessment")
     const { input, context, intake } = plan.snapshot
-    const decided = applyReplies(reconcile(input.sha, context.base, scope, plan.prior, context.ownerAuthored, context.featurePreapproved),
-      plan.prior, replies, plan.pendingReplies, maintainer, context.author, plan.prior?.questionAt || intake?.created_at)
+    const state = reconcile(input.sha, context.base, scope, plan.prior,
+      context.ownerAuthored, context.featurePreapproved, questions ? context.autoScope : plan.prior?.autoScope)
+    const decided = applyReplies(state, plan.prior, replies, plan.pendingReplies,
+      maintainer, context.author, plan.prior?.questionAt || intake?.created_at)
     await save(".review/scope-decision.json", decided)
     return { scope: decided }
   })

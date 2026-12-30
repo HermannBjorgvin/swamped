@@ -1,3 +1,4 @@
+import { asksForReview } from "./policy.ts"
 import { InvalidOutput } from "./failure.ts"
 import { createHash } from "node:crypto"
 import { z } from "zod"
@@ -43,12 +44,27 @@ export function decisions(value: unknown, replies: Reply[]): Decisions {
   // Model output order has no authority. Apply authenticated GitHub chronology.
   return replies.map(r => parsed.find(d => d.id === r.id)!)
 }
+// Accept a standalone request or a GitHub reply quoting the current feature question.
+// Never turn an unrelated quoted conversation or an inline comment into permission.
+export function requestsReview(reply: Reply, owner: string, prior?: Intake) {
+  if (reply.origin.kind !== "conversation" || reply.login.toLowerCase() !== owner.toLowerCase()) return false
+  if (asksForReview(reply.body)) return true
+  if (!prior?.feature) return false
+  const lines = reply.body.trim().split(/\r?\n/)
+  const end = lines.findIndex(line => !line.startsWith(">"))
+  if (end < 1 || lines[end].trim()) return false
+  const quoted = lines.slice(0, end).map(line => line.replace(/^> ?/, "")).join("\n")
+    .replace(/\s*<!-- scope-attention:[a-f0-9]+ -->$/, "").trim()
+  return quoted === `@${owner}, ${prior.feature}` && asksForReview(lines.slice(end).join("\n"))
+}
+
 export function applyReplies(state: Intake, prior: Intake | undefined, results: Decisions, replies: Reply[],
   owner: string, author: string, questionCreated?: string) {
   for (const decision of results) {
     const reply = replies.find(r => r.id === decision.id)
     if (!reply) throw Error("Unknown reply identity")
     state = answer(state, prior, decision, {
+      requestsReview: requestsReview(reply, owner, prior),
       owner: reply.login.toLowerCase() === owner.toLowerCase(),
       author: reply.login.toLowerCase() === author.toLowerCase(),
       fresh: !!questionCreated && Date.parse(reply.at) >= Date.parse(questionCreated),

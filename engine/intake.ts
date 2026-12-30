@@ -57,6 +57,8 @@ const record = questions.extend({
   base: z.string().default(""), // Older intake records require fresh classification.
   reviewDue: z.boolean().default(false),
   featurePreapproved: z.boolean().optional(),
+  autoScope: z.boolean().optional(),
+  reviewRequested: z.boolean().optional(),
   featureDecision: z.enum(["open", "accepted", "deferred"]),
   splitDecision: z.enum(["open", "keep", "splitting"]),
   questionAt: z.iso.datetime().optional(),
@@ -87,10 +89,16 @@ export function withIntake(body: string, state: Intake) {
 }
 
 export function reconcile(head: string, base: string, next: z.infer<typeof questions>, prior?: Intake,
-  ownerAuthored = false, featurePreapproved = false): Intake {
-  const featureDecision = prior?.base === base && prior.feature === next.feature ? prior.featureDecision : "open"
+  ownerAuthored = false, featurePreapproved = false, autoScope = false): Intake {
+  const sameRevision = prior?.head === head && prior.base === base
+  if (sameRevision && !!prior.autoScope !== autoScope) next = { ...next, split: prior.split }
+  // A workflow pin or other base change cannot release an explicit hold on unchanged work.
+  if (prior?.featureDecision === "deferred" && prior.head === head) next = { ...next, feature: prior.feature }
+  const featureDecision = prior && prior.feature === next.feature && (prior.base === base || prior.featureDecision === "deferred")
+    ? prior.featureDecision : "open"
   return {
-    head, base, reviewDue: false, ...next,
+    ...next, head, base, reviewDue: false, autoScope,
+    reviewRequested: !!prior?.reviewRequested && prior.base === base && prior.feature === next.feature,
     // Recompute policy on each review. It must never become a durable human approval.
     featurePreapproved: !!next.feature && featurePreapproved,
     // Authorship approves the feature, but does not override an explicit deferral.
@@ -102,7 +110,7 @@ export function reconcile(head: string, base: string, next: z.infer<typeof quest
 
 export function waitingOn(state: Intake) {
   if (state.feature && (state.featureDecision === "deferred" ||
-      state.featureDecision === "open" && !state.featurePreapproved)) return "feature"
+      state.featureDecision === "open" && !state.featurePreapproved && !state.reviewRequested)) return "feature"
   if (state.split && state.splitDecision !== "keep") return "split"
   return "ready"
 }
@@ -113,12 +121,15 @@ export function sameQuestion(a: Intake | undefined, b: Intake) {
 }
 
 export function answer(state: Intake, prior: Intake | undefined, reply: ReplyDecision, who: {
-  author: boolean; owner: boolean; fresh: boolean
+  author: boolean; owner: boolean; fresh: boolean; requestsReview?: boolean
 }): Intake {
   // Explicit decisions can cover both gates, including a split not yet displayed.
   // Each must still refer to the same scope that existed when the reply arrived.
   if (!who.fresh || !prior || prior.base !== state.base) return state
   if (state.feature && prior.feature === state.feature && who.owner) {
+    // Permission to spend a review is distinct from endorsing the product change.
+    if (who.requestsReview) return state.featureDecision === "open" && waitingOn(prior) === "feature"
+      ? { ...state, reviewRequested: true } : state
     if (reply.feature === "accept") state = { ...state, featureDecision: "accepted" }
     if (reply.feature === "defer") state = { ...state, featureDecision: "deferred" }
   }
